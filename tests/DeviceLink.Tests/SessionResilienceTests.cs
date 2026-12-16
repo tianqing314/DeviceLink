@@ -4,16 +4,18 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using DeviceLink.DataLink;
+using DeviceLink.Pipeline;
 using DeviceLink.Session;
 using DeviceLink.Transport;
 using Xunit;
+using DeviceLink.Requests;
 
 namespace DeviceLink.Tests
 {
     /// <summary>
-    /// 会话层韧性测试 —— 锁定"重连可以、盲重试不行"这条边界。
+    /// 应用层请求调度器韧性测试 —— 锁定"重连可以、盲重试不行"这条边界。
     ///
-    /// 会话层（L5）确实拥有重连与重试的概念，但两者风险完全不同：
+    /// RequestScheduler 承担连接重建与安全重发，但两者风险完全不同：
     /// · 重连：连接重建后重发，请求确定未送达，安全；
     /// · 重试：请求已发出但响应丢失，设备可能已执行，重发会造成重复写。
     /// </summary>
@@ -25,13 +27,13 @@ namespace DeviceLink.Tests
             var transport = new FlakyTransport(failConnectTimes: 1);
             var dataLink = new DirectDataLink(transport, new DelimiterFrameStrategy(new byte[] { 0 }));
 
-            var options = new SessionOptions
+            var options = new RequestSchedulerOptions
             {
                 MaxConnectRetries = 2,
                 ReconnectDelayMs = 1
             };
 
-            using var session = new DirectSession(dataLink, options);
+            using var session = new RequestScheduler(dataLink, options);
 
             transport.OnWrite = () => transport.Enqueue(Encoding.ASCII.GetBytes("OK\0"));
 
@@ -56,16 +58,16 @@ namespace DeviceLink.Tests
                     ReceivePollIntervalMs = 5
                 });
 
-            var options = new SessionOptions
+            var options = new RequestSchedulerOptions
             {
                 MaxConnectRetries = 3,       // 即使允许重连
                 ReconnectDelayMs = 1,
                 ReconnectOnFailure = true
             };
 
-            using var session = new DirectSession(dataLink, options);
+            using var session = new RequestScheduler(dataLink, options);
 
-            await Assert.ThrowsAnyAsync<SessionException>(
+            await Assert.ThrowsAnyAsync<RequestException>(
                 () => session.SendAndReceiveAsync(Encoding.ASCII.GetBytes("WRITE\0")));
 
             // 关键断言：请求只发出一次。超时不重发，避免写命令被执行两次。
@@ -78,15 +80,15 @@ namespace DeviceLink.Tests
             var transport = new FlakyTransport(failConnectTimes: 10);
             var dataLink = new DirectDataLink(transport, new DelimiterFrameStrategy(new byte[] { 0 }));
 
-            var options = new SessionOptions
+            var options = new RequestSchedulerOptions
             {
                 MaxConnectRetries = 2,
                 ReconnectDelayMs = 1
             };
 
-            using var session = new DirectSession(dataLink, options);
+            using var session = new RequestScheduler(dataLink, options);
 
-            await Assert.ThrowsAnyAsync<SessionException>(
+            await Assert.ThrowsAnyAsync<RequestException>(
                 () => session.SendAndReceiveAsync(Encoding.ASCII.GetBytes("PING\0")));
 
             // 1 次首发 + 2 次重连

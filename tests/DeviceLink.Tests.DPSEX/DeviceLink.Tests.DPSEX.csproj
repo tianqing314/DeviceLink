@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net6.0</TargetFramework>
@@ -17,12 +17,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\core\DeviceLink.Transport\DeviceLink.Transport.csproj" />
-    <ProjectReference Include="..\..\core\DeviceLink.DataLink\DeviceLink.DataLink.csproj" />
-    <ProjectReference Include="..\..\core\DeviceLink.Session\DeviceLink.Session.csproj" />
-    <ProjectReference Include="..\..\core\DeviceLink.Protocol\DeviceLink.Protocol.csproj" />
-    <ProjectReference Include="..\..\core\DeviceLink.Pipeline\DeviceLink.Pipeline.csproj" />
-    <ProjectReference Include="..\..\core\DeviceLink.DeviceBase\DeviceLink.DeviceBase.csproj" />
+    <ProjectReference Include="..\..\core\stack\DeviceLink.Transport\DeviceLink.Transport.csproj" />
+    <ProjectReference Include="..\..\core\stack\DeviceLink.DataLink\DeviceLink.DataLink.csproj" />
+    <ProjectReference Include="..\..\core\stack\DeviceLink.Session\DeviceLink.Session.csproj" />
+    <ProjectReference Include="..\..\core\stack\DeviceLink.Protocol\DeviceLink.Protocol.csproj" />
+    <ProjectReference Include="..\..\core\pipeline\DeviceLink.Pipeline\DeviceLink.Pipeline.csproj" />
+    <ProjectReference Include="..\..\core\app\DeviceLink.DeviceBase\DeviceLink.DeviceBase.csproj" />
     <ProjectReference Include="..\..\devices\DeviceLink.Device.DPSEX\DeviceLink.Device.DPSEX.csproj" />
   </ItemGroup>
 

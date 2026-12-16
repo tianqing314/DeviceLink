@@ -7,7 +7,7 @@ DeviceLink 是基于 **OSI 五层模型** 的工业设备通信框架：
 ```
 应用层 (DeviceBase + Devices)
 管道层 (CommunicationPipelineBuilder)
-会话层 (DirectSession / MqttSession)
+请求通道 (应用层 RequestScheduler / 协议会话 MqttSession)
 数据链路层 (DirectDataLink + IFrameStrategy)
 物理传输层 (SerialPortTransport / TcpTransport / ...)
 协议编解码层 (IProtocolCodec)
@@ -167,7 +167,7 @@ private static readonly byte[] CrlfDelimiter = new byte[] { 0x0D, 0x0A };
 | `XXXBase(DeviceCommSettings settings)` | USB / MQTT / 自定义通信配置 |
 | `XXXBase(string portName, int baudRate, ...)` | 串口通信 |
 
-**不提供** `ISession` 注入构造器 —— 使用者应通过 `DeviceCommSettings` 或具体传输方式构造。
+**不提供** `IRequestChannel` 注入构造器（测试场景除外）—— 使用者应通过 `DeviceCommSettings` 构造函数注入完整配置。
 
 ```csharp
 #region 构造函数

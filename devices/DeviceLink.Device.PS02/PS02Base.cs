@@ -50,48 +50,6 @@ public class PS02Base : DeviceBase.DeviceBase
     /// </summary>
     private const int ConverterIdleTimeoutMs = 100;
 
-    /// <summary>设备级读重试的最大尝试次数。</summary>
-    private const int DeviceReadMaxAttempts = 3;
-
-    /// <summary>设备级读重试的间隔（毫秒）。</summary>
-    private const int DeviceRetryDelayMs = 500;
-
-    /// <summary>
-    /// 幂等读操作的设备级重试。
-    ///
-    /// <b>只允许用于读</b>：读命令重发不会改变设备状态；写命令重发可能被执行两次，
-    /// 那属于会话层的"安全重试"范畴（仅连接未建立时重发），不能在这里兜。
-    ///
-    /// 与"手写 for 循环 + 最后一次再抄一遍方法体"相比，这里用 <c>when (attempt &lt; max)</c>
-    /// 让最后一次尝试的异常自然抛出，不需要重复解码逻辑。
-    /// </summary>
-    /// <typeparam name="T">结果类型</typeparam>
-    /// <param name="operation">操作名（仅用于日志）</param>
-    /// <param name="action">单次尝试</param>
-    /// <param name="ct">取消令牌</param>
-    private async Task<T> RetryReadAsync<T>(string operation, Func<Task<T>> action, CancellationToken ct)
-    {
-        for (int attempt = 1; ; attempt++)
-        {
-            try
-            {
-                return await action();
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception ex) when (ex is DeviceException || ex is DeviceLink.Session.SessionException)
-            {
-                if (attempt >= DeviceReadMaxAttempts)
-                    throw;
-
-                CommunicationLogger.LogInfo(Name,
-                    $"{operation} 第 {attempt}/{DeviceReadMaxAttempts} 次失败（{ex.Message}），{DeviceRetryDelayMs}ms 后重试");
-                await Task.Delay(DeviceRetryDelayMs, ct);
-            }
-        }
-    }
 
     #region 构造函数
 
@@ -216,25 +174,17 @@ public class PS02Base : DeviceBase.DeviceBase
     #endregion 构造函数
 
     // ═══════════════════════════════════════════════════════════
-    // 重写发送方法 - 添加 CPPI V3 帧日志
+    // 发送扩展钩子 - 添加 CPPI V3 帧日志（不重写发送主流程）
     // ═══════════════════════════════════════════════════════════
 
     /// <summary>
-    /// 发送命令并接收响应（重写基类方法，添加 CPPI V3 帧日志记录）
+    /// 发送前额外记录 CPPI V3 封装后的完整帧，便于与转换板日志对比。
+    /// 发送/接收/错误检测/重试仍由 DeviceBase 统一处理。
     /// </summary>
-    protected override async Task<byte[]> SendAsync(
-        Command command,
-        CancellationToken ct = default)
+    protected override void OnBeforeSend(Command command, byte[] request)
     {
-        // 编码命令
-        var request = Codec.Encode(command);
-        var commandString = Encoding.ASCII.GetString(request);
+        base.OnBeforeSend(command, request);
 
-        // 记录发送日志（Modbus RTU 负载）
-        CommunicationLogger.LogSend(Name, command.Id, command.Kind.ToString(),
-            commandString, request);
-
-        // 构建 CPPI V3 帧并记录（用于调试对比）
         try
         {
             var cppiV3Frame = _cppiV3FrameStrategy.BuildFrame(request);
@@ -243,72 +193,6 @@ public class PS02Base : DeviceBase.DeviceBase
         catch (Exception ex)
         {
             CommunicationLogger.LogError(Name, "构建 CPPI V3 帧失败", ex);
-        }
-
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        byte[] response;
-        try
-        {
-            response = await Session.SendAndReceiveAsync(request, ct);
-        }
-        catch (Exception ex)
-        {
-            CommunicationLogger.LogError(Name, $"发送命令 [{command.Id}] 失败", ex);
-            throw;
-        }
-        finally
-        {
-            sw.Stop();
-        }
-
-        // 记录接收日志
-        var responseText = Codec.DecodeText(response);
-        CommunicationLogger.LogReceive(Name, sw.ElapsedMilliseconds, response, responseText);
-
-        // 检查设备错误
-        if (Codec.IsErrorResponse(response, out var errMsg))
-        {
-            CommunicationLogger.LogError(Name, $"设备返回错误: {errMsg}");
-            throw new DeviceException($"设备错误: {errMsg}");
-        }
-
-        return response;
-    }
-
-    /// <summary>
-    /// 发送单向命令（重写基类方法，添加 CPPI V3 帧日志记录）
-    /// </summary>
-    protected override async Task SendNonQueryAsync(
-        Command command,
-        CancellationToken ct = default)
-    {
-        // 编码命令
-        var request = Codec.Encode(command);
-        var commandString = Encoding.ASCII.GetString(request);
-
-        // 记录发送日志（Modbus RTU 负载）
-        CommunicationLogger.LogSend(Name, command.Id, command.Kind.ToString(),
-            commandString, request);
-
-        // 构建 CPPI V3 帧并记录（用于调试对比）
-        try
-        {
-            var cppiV3Frame = _cppiV3FrameStrategy.BuildFrame(request);
-            CommunicationLogger.LogRaw(Name, ">>> CPPI V3 发送帧", cppiV3Frame);
-        }
-        catch (Exception ex)
-        {
-            CommunicationLogger.LogError(Name, "构建 CPPI V3 帧失败", ex);
-        }
-
-        try
-        {
-            await Session.SendOnlyAsync(request, ct);
-        }
-        catch (Exception ex)
-        {
-            CommunicationLogger.LogError(Name, $"单向发送命令 [{command.Id}] 失败", ex);
-            throw;
         }
     }
 
@@ -551,12 +435,10 @@ public class PS02Base : DeviceBase.DeviceBase
     /// </returns>
     public Task<PressureRange> GetMigrationRangeAsync(CancellationToken ct = default)
     {
-        // 读操作幂等，可以安全重发；写操作一律不在此重试
-        return RetryReadAsync(nameof(GetMigrationRangeAsync),
-            () => SendForResultAsync(
-                Command.Read("40.20798.4"),
-                ParseMigrationRangeResponse,
-                ct),
+        // 幂等读操作：由 DeviceBase.SendForResultAsync 统一处理响应无效/超时重试
+        return SendForResultAsync(
+            Command.Read("40.20798.4"),
+            ParseMigrationRangeResponse,
             ct);
     }
 
@@ -903,7 +785,7 @@ public class PS02Base : DeviceBase.DeviceBase
             var errorName = Enum.IsDefined(typeof(ConverterErrorCode), errorCode)
                 ? ((ConverterErrorCode)errorCode).ToString()
                 : $"未知错误({errorCode})";
-            throw new DeviceException($"转接板返回错误: {errorName}");
+            throw new DeviceProtocolException($"转接板返回错误: {errorName}");
         }
 
         // 根据文档，0x0300扫描从设备的返回参数是"无"
@@ -1062,7 +944,7 @@ public class PS02Base : DeviceBase.DeviceBase
             var errorName = Enum.IsDefined(typeof(ConverterErrorCode), errorCode)
                 ? ((ConverterErrorCode)errorCode).ToString()
                 : $"未知错误({errorCode})";
-            throw new DeviceException($"转接板返回错误: {errorName}");
+            throw new DeviceProtocolException($"转接板返回错误: {errorName}");
         }
 
         // 解析扫描结果（错误码之后的第1个字节）
@@ -1112,7 +994,7 @@ public class PS02Base : DeviceBase.DeviceBase
             var errorName = Enum.IsDefined(typeof(ConverterErrorCode), errorCode)
                 ? ((ConverterErrorCode)errorCode).ToString()
                 : $"未知错误({errorCode})";
-            throw new DeviceException($"转接板返回错误: {errorName}");
+            throw new DeviceProtocolException($"转接板返回错误: {errorName}");
         }
 
         // 提取 Modbus 响应（跳过 CPPI 错误码）
@@ -1272,7 +1154,7 @@ public class PS02Base : DeviceBase.DeviceBase
             var errorName = Enum.IsDefined(typeof(ConverterErrorCode), errorCode)
                 ? ((ConverterErrorCode)errorCode).ToString()
                 : $"未知错误({errorCode})";
-            throw new DeviceException($"转接板返回错误: {errorName}");
+            throw new DeviceProtocolException($"转接板返回错误: {errorName}");
         }
 
         // 提取数据部分（跳过错误码）
@@ -1481,7 +1363,7 @@ public class PS02Base : DeviceBase.DeviceBase
             var errorName = Enum.IsDefined(typeof(ConverterErrorCode), errorCode)
                 ? ((ConverterErrorCode)errorCode).ToString()
                 : $"未知错误({errorCode})";
-            throw new DeviceException($"转接板返回错误: {errorName}");
+            throw new DeviceProtocolException($"转接板返回错误: {errorName}");
         }
 
         // 校准数据在错误码之后（可能包含末尾 CRC8 字节）
@@ -2304,9 +2186,10 @@ public class PS02Base : DeviceBase.DeviceBase
     public Task<StandardBoardCalibrationData> ReadStandardBoardCalibrationDataAsync(
         ushort index, CancellationToken ct = default)
     {
-        // 读操作幂等，可以安全重发
-        return RetryReadAsync(nameof(ReadStandardBoardCalibrationDataAsync),
-            () => ReadStandardBoardCalibrationDataOnceAsync(index, ct),
+        // 幂等读操作：原始帧通道不走 SendForResultAsync，使用基类通用重试入口
+        return ExecuteWithRetryAsync(
+            nameof(ReadStandardBoardCalibrationDataAsync),
+            token => ReadStandardBoardCalibrationDataOnceAsync(index, token),
             ct);
     }
 
@@ -2344,7 +2227,7 @@ public class PS02Base : DeviceBase.DeviceBase
             CommunicationLogger.LogError(Name,
                 $"标准板卡返回错误码: {errorCode} ({errorName}), 响应数据: {BitConverter.ToString(frameData)}");
 
-            throw new DeviceException(
+            throw new DeviceProtocolException(
                 $"标准板卡返回错误: {errorName} (0x{errorCode:X2})，响应: {BitConverter.ToString(frameData)}");
         }
 

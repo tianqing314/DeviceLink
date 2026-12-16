@@ -70,6 +70,20 @@ namespace DeviceLink.Tests
             Assert.Equal(frame.Length - 2, data.Length);
         }
 
+        [Fact]
+        public void Modbus_WrongSlaveAddress_IsRejectedByDataLink()
+        {
+            // 数据链路层按从站地址过滤：从站 2 的合法响应帧不能被从站 1 的会话接收
+            var builder = new ModbusRtuFrameStrategy();
+            var frameFromSlave2 = builder.BuildFrame(new byte[] { 0x02, 0x03, 0x02, 0x00, 0x64 });
+
+            var strategyForSlave1 = new ModbusRtuFrameStrategy(slaveAddress: 1);
+            Assert.False(strategyForSlave1.TryParseFrame(frameFromSlave2, out _, out _));
+
+            var strategyForSlave2 = new ModbusRtuFrameStrategy(slaveAddress: 2);
+            Assert.True(strategyForSlave2.TryParseFrame(frameFromSlave2, out _, out _));
+        }
+
         // ───────────────── 长度前缀：先校验再分配 ─────────────────
 
         [Fact]

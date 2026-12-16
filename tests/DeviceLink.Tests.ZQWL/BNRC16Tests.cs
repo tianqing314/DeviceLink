@@ -7,6 +7,7 @@ using DeviceLink.Protocol;
 using DeviceLink.Session;
 using Moq;
 using Xunit;
+using DeviceLink.Requests;
 
 namespace DeviceLink.Tests.ZQWL
 {
@@ -134,12 +135,12 @@ namespace DeviceLink.Tests.ZQWL
 
         #endregion
 
-        #region BNRC16 设备方法测试（使用 Moq 模拟 ISession）
+        #region BNRC16 设备方法测试（使用 Moq 模拟 IRequestChannel）
 
         [Fact]
         public async Task BNRC16_GetInputAsync_OddChannel_ShouldUseNibbleLow4Bits()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             // BNRC16: ExtractNibbleInput requires >=12, data starts at raw[4]
             // channel=1(奇数), raw[4]低4位=1 => raw[4]=0x01
             var response = new byte[] { 0x01, 0x52, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
@@ -155,7 +156,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_GetInputAsync_EvenChannel_ShouldUseNibbleHigh4Bits()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             // channel=2(偶数), raw[4]高4位=1 => raw[4]=0x10
             var response = new byte[] { 0x01, 0x52, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
             mockSession.Setup(s => s.SendAndReceiveAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
@@ -170,7 +171,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_GetInputAsync_ChannelOff_ShouldReturnFalse()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             var response = new byte[] { 0x01, 0x52, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
             mockSession.Setup(s => s.SendAndReceiveAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
                        .ReturnsAsync(response);
@@ -184,7 +185,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_SetOutputAsync_ShouldSendCorrectCommand()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             mockSession.Setup(s => s.SendOnlyAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
                        .Returns(Task.CompletedTask);
 
@@ -197,7 +198,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_GetOutputAsync_ShouldReturnCorrectState()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             // 响应格式：data[0]=channel, data[1]=state
             // raw[0]=addr(0x01), raw[1]=func(0x72), raw[2]=channel(0x01), raw[3]=state(0x01)
             var response = new byte[] { 0x01, 0x72, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
@@ -213,7 +214,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_GetOutputAsync_ChannelOff_ShouldReturnFalse()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             // 响应格式：data[0]=channel, data[1]=state
             var response = new byte[] { 0x01, 0x72, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
             mockSession.Setup(s => s.SendAndReceiveAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
@@ -228,7 +229,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_CloseAllAsync_ShouldSendCorrectCommand()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             mockSession.Setup(s => s.SendOnlyAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
                        .Returns(Task.CompletedTask);
 
@@ -241,7 +242,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_OpenAllAsync_ShouldSendCorrectCommand()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             mockSession.Setup(s => s.SendOnlyAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
                        .Returns(Task.CompletedTask);
 
@@ -254,7 +255,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_GetVersionAsync_ShouldReturnVersionString()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             // raw[4..11] = "BN-16-V1"
             var response = new byte[] { 0x01, 0x66, 0x00, 0x00,
                                         0x42, 0x4E, 0x2D, 0x31, 0x36, 0x2D, 0x56, 0x31, 0x00 };
@@ -270,7 +271,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_IsExistAsync_VersionContainsBNRC16_ShouldReturnTrue()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             // raw[4..11] = "1BNRC16\0"
             var response = new byte[] { 0x01, 0x66, 0x00, 0x00,
                                         0x31, 0x42, 0x4E, 0x52, 0x43, 0x31, 0x36, 0x00 };
@@ -284,7 +285,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_IsExistAsync_VersionContainsBN_ShouldReturnFalse()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             // raw[4..11] = "BN-16-V1"（不含 BNRC16）
             var response = new byte[] { 0x01, 0x66, 0x00, 0x00,
                                         0x42, 0x4E, 0x2D, 0x31, 0x36, 0x2D, 0x56, 0x31, 0x00 };
@@ -298,7 +299,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_IsExistAsync_SessionThrows_ShouldReturnFalse()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             mockSession.Setup(s => s.SendAndReceiveAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
                        .ThrowsAsync(new Exception("连接失败"));
 
@@ -309,7 +310,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_GetAllStatusesAsync_ShouldReturn16States()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             // BNRC16: raw.Length >= 12 required
             // data[0]=0x01 => 路1(低4位=1)开, 路2(高4位=0)关
             // data[1]=0x10 => 路3(低4位=0)关, 路4(高4位=16)开
@@ -331,7 +332,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_GetAnalogInputAsync_ShouldReturnAnalogValue()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             var response = new byte[] { 0x01, 0x0A, 0x00, 0x00, 0x00,
                                         0xE8, 0x03, 0x00, 0x00, 0x00 };
             mockSession.Setup(s => s.SendAndReceiveAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
@@ -346,7 +347,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_OpenAsync_ShouldCallSessionOpen()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             mockSession.Setup(s => s.OpenAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
             mockSession.Setup(s => s.IsOpen).Returns(true);
 
@@ -360,7 +361,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public async Task BNRC16_CloseAsync_ShouldCallSessionClose()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             mockSession.Setup(s => s.CloseAsync()).Returns(Task.CompletedTask);
             mockSession.Setup(s => s.IsOpen).Returns(false);
 
@@ -374,7 +375,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public void BNRC16_Name_ShouldBeBNRC16()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             var device = new BNRC16(mockSession.Object, address: 1);
             Assert.Equal("BNRC16", device.Name);
         }
@@ -382,7 +383,7 @@ namespace DeviceLink.Tests.ZQWL
         [Fact]
         public void BNRC16_Constructor_WithSession_ShouldCreateInstance()
         {
-            var mockSession = new Mock<ISession>();
+            var mockSession = new Mock<IRequestChannel>();
             var device = new BNRC16(mockSession.Object, address: 5);
             Assert.NotNull(device);
             Assert.Equal("BNRC16", device.Name);

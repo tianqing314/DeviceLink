@@ -102,6 +102,18 @@ namespace DeviceLink.Tests
         }
 
         [Fact]
+        public void ModbusTcpCodec_ImplementsResponseValidator()
+        {
+            var codec = new ModbusTcpCodec(unitId: 1);
+            codec.Encode(Command.Read("3.0.1"));
+
+            Assert.IsAssignableFrom<IProtocolResponseValidator>(codec);
+            // 未经 Encode 匹配的随意响应应被拒绝
+            var validator = (IProtocolResponseValidator)codec;
+            Assert.False(validator.ValidateResponse(new byte[] { 0, 99, 0, 0, 0, 3, 1, 3, 2 }, out _));
+        }
+
+        [Fact]
         public void MatchesPendingRequest_RejectsStaleTransactionId()
         {
             var codec = new ModbusTcpCodec(unitId: 1);

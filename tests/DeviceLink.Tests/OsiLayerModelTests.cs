@@ -1,6 +1,6 @@
 using System;
 using DeviceLink.DataLink;
-using DeviceLink.Osi;
+using DeviceLink.Pipeline.Layering;
 using DeviceLink.Pipeline;
 using DeviceLink.Protocol;
 using DeviceLink.Transport;
@@ -93,6 +93,38 @@ namespace DeviceLink.Tests
         }
 
         [Fact]
+        public void Profile_ModbusRtu_IsThreeLayerStack()
+        {
+            // Modbus RTU 的真实层级：L1 物理（RS-485）+ L2 数据链路（RTU 定界/CRC16）
+            // + L7 应用（功能码 PDU）。没有 L3-L6，也不应把框架会话服务算作协议层。
+            var p = OsiProfiles.ModbusRtu;
+
+            Assert.Equal("L1,L2,L7", p.Implemented.ToString());
+            Assert.Equal("L1,L2,L7", p.Covered.ToString());
+            Assert.True(p.Inlined.IsEmpty);
+            Assert.True(p.Extendable.IsEmpty);
+            Assert.False(p.Implemented.Contains(OsiLayer.Presentation));
+            Assert.True(p.Gaps.Contains(OsiLayer.Session));
+        }
+
+        [Fact]
+        public void Pipeline_OsiReport_ExcludesRequestScheduler()
+        {
+            // 管道会自动挂载 RequestScheduler 做并发串行化/重连，但它是应用层基础设施，
+            // 不是 Modbus RTU 的协议层，OSI 报告里只应出现 L1/L2/L7 三个协议组件。
+            using var pipeline = new CommunicationPipelineBuilder()
+                .UseTransport(new LoopbackTransport())
+                .UseProtocol(new ModbusRtuCodec(1))
+                .Build();
+
+            var report = pipeline.OsiReport;
+            Assert.NotNull(report);
+            Assert.Equal("L1,L2,L7", report!.Provided.ToString());
+            Assert.DoesNotContain(report.Components, c => c.Instance is RequestScheduler);
+            Assert.True(report.IsValid, report.ToTextTable());
+        }
+
+        [Fact]
         public void Profile_Mqtt_HasSessionLayerButNoPresentationLayer()
         {
             var p = OsiProfiles.Mqtt;
@@ -119,7 +151,7 @@ namespace DeviceLink.Tests
             var report = new OsiStackBuilder(OsiProfiles.ModbusRtu)
                 .UseTransport(new LoopbackTransport())          // L1
                 .UseDataLink(new ModbusRtuFrameStrategy())      // L2
-                .UseProtocol(new ModbusRtuCodec(1))             // L6+L7
+                .UseProtocol(new ModbusRtuCodec(1))             // L7
                 .Inspect();
 
             Assert.True(report.IsValid, report.ToTextTable());
@@ -158,8 +190,9 @@ namespace DeviceLink.Tests
 
             Assert.True(report.IsValid, report.ToTextTable());
 
-            // 唯一的空缺就是 L5 —— Modbus TCP 没有会话层
-            Assert.Equal(OsiLayerSet.Parse("L5"), report.Profile.Gaps);
+            // Modbus TCP 没有会话层，也没有独立的表示层（字节序属于 Modbus 应用语义）
+            Assert.Equal(OsiLayerSet.Parse("L5,L6"), report.Profile.Gaps);
+            Assert.True(report.Profile.Gaps.Contains(OsiLayer.Session));
         }
 
         [Fact]
@@ -183,6 +216,17 @@ namespace DeviceLink.Tests
 
             Assert.Throws<InvalidOperationException>(() =>
                 new OsiStackBuilder(OsiProfiles.Rs232).UseTransport(transport));
+        }
+
+        [Fact]
+        public void OsiStackBuilder_RejectsRequestSchedulerAsProtocolLayer()
+        {
+            using var dataLink = new DirectDataLink(
+                new LoopbackTransport(), new DelimiterFrameStrategy(new byte[] { 0 }));
+            using var scheduler = new RequestScheduler(dataLink);
+
+            Assert.Throws<InvalidOperationException>(() =>
+                new OsiStackBuilder(OsiProfiles.ModbusRtu).UseRequestChannel(scheduler));
         }
 
         [Fact]

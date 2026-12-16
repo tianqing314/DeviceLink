@@ -237,6 +237,17 @@ namespace DeviceLink.Tests
         }
 
         [Fact]
+        public void ModbusRtuCodec_IsErrorResponse_ShouldDetectResponseWithoutCrc()
+        {
+            // 经过数据链路层剥离 CRC 后，异常响应只剩 [地址][功能码|0x80][错误码] 3 字节
+            var codec = new ModbusRtuCodec(1);
+            var data = new byte[] { 1, 0x83, 0x02 };
+
+            Assert.True(codec.IsErrorResponse(data, out var errorMessage));
+            Assert.Equal("非法数据地址", errorMessage);
+        }
+
+        [Fact]
         public void ModbusRtuCodec_IsErrorResponse_ShouldDetectError()
         {
             // Arrange

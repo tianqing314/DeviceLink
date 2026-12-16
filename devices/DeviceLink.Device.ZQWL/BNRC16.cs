@@ -2,7 +2,9 @@
 using System.Collections.Generic;
 using System.IO.Ports;
 using System.Net;
+using DeviceLink.DeviceBase;
 using DeviceLink.Session;
+using DeviceLink.Requests;
 
 namespace DeviceLink.Device.ZQWL;
 
@@ -48,10 +50,15 @@ public class BNRC16 : BnrcAnalogRelayBase
         : base(ipAddress, port, address)
     { }
 
+    /// <summary>初始化（通过通信配置构造函数注入）。</summary>
+    public BNRC16(DeviceCommSettings settings, byte address = 1)
+        : base(settings, address)
+    { }
+
     /// <summary>初始化（测试用，直接注入会话层）。</summary>
     /// <param name="session">会话层实例</param>
     /// <param name="address">设备地址（默认 1）</param>
-    public BNRC16(ISession session, byte address = 1)
+    public BNRC16(IRequestChannel session, byte address = 1)
         : base(session, address)
     { }
 

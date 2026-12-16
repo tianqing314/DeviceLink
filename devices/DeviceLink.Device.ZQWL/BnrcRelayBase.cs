@@ -4,8 +4,10 @@ using System.IO.Ports;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using DeviceLink.DeviceBase;
 using DeviceLink.Protocol;
 using DeviceLink.Session;
+using DeviceLink.Requests;
 
 namespace DeviceLink.Device.ZQWL;
 
@@ -50,8 +52,13 @@ public abstract class BnrcRelayBase : DeviceBase.DeviceBase
         : base(ipAddress, port, new ZqwlCodec(address))
         => Zqwl = (ZqwlCodec)Codec;
 
-    /// <summary>初始化（测试用，直接注入会话层）。</summary>
-    protected BnrcRelayBase(ISession session, byte address)
+    /// <summary>初始化（通过通信配置构造函数注入，可配置调度与重试策略）。</summary>
+    protected BnrcRelayBase(DeviceCommSettings settings, byte address)
+        : base(settings, new ZqwlCodec(address))
+        => Zqwl = (ZqwlCodec)Codec;
+
+    /// <summary>初始化（测试用，直接注入请求通道）。</summary>
+    protected BnrcRelayBase(IRequestChannel session, byte address)
         : base(session, new ZqwlCodec(address))
         => Zqwl = (ZqwlCodec)Codec;
 
@@ -167,8 +174,13 @@ public abstract class BnrcAnalogRelayBase : BnrcRelayBase
         : base(ipAddress, port, address)
     { }
 
-    /// <summary>初始化（测试用，直接注入会话层）。</summary>
-    protected BnrcAnalogRelayBase(ISession session, byte address)
+    /// <summary>初始化（通过通信配置构造函数注入）。</summary>
+    protected BnrcAnalogRelayBase(DeviceCommSettings settings, byte address)
+        : base(settings, address)
+    { }
+
+    /// <summary>初始化（测试用，直接注入请求通道）。</summary>
+    protected BnrcAnalogRelayBase(IRequestChannel session, byte address)
         : base(session, address)
     { }
 

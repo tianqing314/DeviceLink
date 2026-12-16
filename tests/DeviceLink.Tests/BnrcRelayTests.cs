@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using DeviceLink.Device.ZQWL;
 using DeviceLink.Session;
 using Xunit;
+using DeviceLink.Requests;
 
 namespace DeviceLink.Tests
 {
@@ -14,9 +15,9 @@ namespace DeviceLink.Tests
     /// 为什么需要这组测试：BNRC8 / BNRC16 / BNRC32 的数据区编码各不相同
     /// （1 字节 1 路 / 2 路 / 4 路），而这正是三个驱动唯一真正有差异的地方。
     /// 过去这三个类各写一份，只能靠真机验证；现在抽出 <c>BnrcRelayBase</c> 后，
-    /// 用注入 <see cref="ISession"/> 的方式就能把每种编码的边界钉死。
+    /// 用注入 <see cref="IRequestChannel"/> 的方式就能把每种编码的边界钉死。
     ///
-    /// 注入点：<c>BNRC8/16/32(ISession session, byte address)</c> 构造函数。
+    /// 注入点：<c>BNRC8/16/32(IRequestChannel session, byte address)</c> 构造函数。
     /// </summary>
     public class BnrcRelayTests
     {
@@ -246,7 +247,7 @@ namespace DeviceLink.Tests
         /// <summary>
         /// 只回放固定响应的会话替身 —— 让驱动测试完全脱离硬件。
         /// </summary>
-        private sealed class StubSession : ISession
+        private sealed class StubSession : IRequestChannel
         {
             private readonly byte[] _response;
 

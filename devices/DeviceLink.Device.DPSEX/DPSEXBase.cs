@@ -22,7 +22,7 @@ namespace DeviceLink.Device.DPSEX;
 ///   var transport = new SerialPortTransport("COM3", 9600);
 ///   var frameStrategy = new DelimiterFrameStrategy(new byte[]{0});
 ///   var dataLink = new DirectDataLink(transport, frameStrategy);
-///   var session = new DirectSession(dataLink);
+///   var session = new RequestScheduler(dataLink);
 ///   var codec = new ConSTCodec(255);
 ///   var dpsex = new DPSEX(session, codec);
 ///   await dpsex.OpenAsync();

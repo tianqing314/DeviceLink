@@ -2,6 +2,7 @@ using System;
 using System.Text;
 using System.Threading.Tasks;
 using DeviceLink.DataLink;
+using DeviceLink.Pipeline;
 using DeviceLink.Session;
 using DeviceLink.Transport;
 using Xunit;
@@ -9,18 +10,18 @@ using Xunit;
 namespace DeviceLink.Tests
 {
     /// <summary>
-    /// 会话层测试
+    /// 应用层请求调度器（RequestScheduler）测试
     /// </summary>
     public class SessionTests
     {
         [Fact]
-        public async Task DirectSession_OpenAsync_ShouldOpenDataLink()
+        public async Task RequestScheduler_OpenAsync_ShouldOpenDataLink()
         {
             // Arrange
             using var transport = new LoopbackTransport();
             var frameStrategy = new DelimiterFrameStrategy(new byte[] { 0 });
             using var dataLink = new DirectDataLink(transport, frameStrategy);
-            using var session = new DirectSession(dataLink);
+            using var session = new RequestScheduler(dataLink);
 
             // Act
             await session.OpenAsync();
@@ -30,13 +31,13 @@ namespace DeviceLink.Tests
         }
 
         [Fact]
-        public async Task DirectSession_CloseAsync_ShouldCloseDataLink()
+        public async Task RequestScheduler_CloseAsync_ShouldCloseDataLink()
         {
             // Arrange
             using var transport = new LoopbackTransport();
             var frameStrategy = new DelimiterFrameStrategy(new byte[] { 0 });
             using var dataLink = new DirectDataLink(transport, frameStrategy);
-            using var session = new DirectSession(dataLink);
+            using var session = new RequestScheduler(dataLink);
             await session.OpenAsync();
 
             // Act
@@ -47,13 +48,13 @@ namespace DeviceLink.Tests
         }
 
         [Fact]
-        public async Task DirectSession_SendAndReceiveAsync_ShouldWork()
+        public async Task RequestScheduler_SendAndReceiveAsync_ShouldWork()
         {
             // Arrange
             using var transport = new LoopbackTransport();
             var frameStrategy = new DelimiterFrameStrategy(new byte[] { 0 });
             using var dataLink = new DirectDataLink(transport, frameStrategy);
-            using var session = new DirectSession(dataLink);
+            using var session = new RequestScheduler(dataLink);
 
             // 设置回环响应
             transport.OnSend += data =>
@@ -74,13 +75,13 @@ namespace DeviceLink.Tests
         }
 
         [Fact]
-        public async Task DirectSession_SendOnlyAsync_ShouldNotThrow()
+        public async Task RequestScheduler_SendOnlyAsync_ShouldNotThrow()
         {
             // Arrange
             using var transport = new LoopbackTransport();
             var frameStrategy = new DelimiterFrameStrategy(new byte[] { 0 });
             using var dataLink = new DirectDataLink(transport, frameStrategy);
-            using var session = new DirectSession(dataLink);
+            using var session = new RequestScheduler(dataLink);
             await session.OpenAsync();
 
             var request = Encoding.ASCII.GetBytes("Request");
@@ -90,13 +91,13 @@ namespace DeviceLink.Tests
         }
 
         [Fact]
-        public async Task DirectSession_ReceiveOnlyAsync_ShouldWork()
+        public async Task RequestScheduler_ReceiveOnlyAsync_ShouldWork()
         {
             // Arrange
             using var transport = new LoopbackTransport();
             var frameStrategy = new DelimiterFrameStrategy(new byte[] { 0 });
             using var dataLink = new DirectDataLink(transport, frameStrategy);
-            using var session = new DirectSession(dataLink);
+            using var session = new RequestScheduler(dataLink);
             await session.OpenAsync();
 
             // 模拟设备主动发送数据

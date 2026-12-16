@@ -707,7 +707,7 @@ namespace DeviceLink.Tests.PS02
 
             await ps02.OpenAsync();
 
-            await Assert.ThrowsAsync<DeviceException>(() =>
+            await Assert.ThrowsAsync<DeviceProtocolException>(() =>
                 ps02.GetConverterModelAsync());
 
             await ps02.CloseAsync();

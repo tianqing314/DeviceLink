@@ -49,7 +49,7 @@ namespace DeviceLink.Tests.Helpers
                 .UseTransport(Transport)
                 .UseProtocol(codec);
 
-            if (!ProtocolBindings.IsRegistered(codec) && codec is not IFramedProtocol)
+            if (!ProtocolRegistry.IsRegistered(codec) && codec is not IFramedProtocol)
                 builder.UseDataLink(new DelimiterFrameStrategy(Delimiter));
 
             return builder.Build();

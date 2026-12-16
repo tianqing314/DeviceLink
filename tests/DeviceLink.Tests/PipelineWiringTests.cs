@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using DeviceLink.DataLink;
 using DeviceLink.Pipeline;
+using DeviceLink.Pipeline.Layering;
 using DeviceLink.Protocol;
 using DeviceLink.Session;
 using DeviceLink.Transport;
@@ -25,7 +26,7 @@ namespace DeviceLink.Tests
         [Fact]
         public void ModbusTcpCodec_ResolvesToLengthPrefixedFraming()
         {
-            var strategy = ProtocolBindings.TryCreateFrameStrategy(
+            var strategy = ProtocolRegistry.TryCreateFrameStrategy(
                 new ModbusTcpCodec(unitId: 1), transport: null);
 
             Assert.IsType<LengthPrefixedFrameStrategy>(strategy);
@@ -34,7 +35,7 @@ namespace DeviceLink.Tests
         [Fact]
         public void ModbusRtuCodec_ResolvesToCrcFraming()
         {
-            var strategy = ProtocolBindings.TryCreateFrameStrategy(
+            var strategy = ProtocolRegistry.TryCreateFrameStrategy(
                 new ModbusRtuCodec(1), new SerialPortTransport("COM1", 9600));
 
             Assert.IsType<ModbusRtuFrameStrategy>(strategy);
@@ -43,7 +44,7 @@ namespace DeviceLink.Tests
         [Fact]
         public void ScpiCodec_UsesItsOwnTerminator_NotNul()
         {
-            var strategy = ProtocolBindings.TryCreateFrameStrategy(
+            var strategy = ProtocolRegistry.TryCreateFrameStrategy(
                 new ScpiCodec("\r\n"), new TcpTransport("127.0.0.1", 5025));
 
             var delimiter = Assert.IsType<DelimiterFrameStrategy>(strategy);
@@ -57,7 +58,7 @@ namespace DeviceLink.Tests
         [Fact]
         public void UnregisteredProtocol_IsNotSilentlyGuessed()
         {
-            Assert.Null(ProtocolBindings.TryCreateFrameStrategy(
+            Assert.Null(ProtocolRegistry.TryCreateFrameStrategy(
                 new UnknownCodec(), new SerialPortTransport("COM1", 9600)));
         }
 
@@ -86,9 +87,33 @@ namespace DeviceLink.Tests
             Assert.Equal("Modbus RTU over RS-485", pipeline.OsiReport!.Profile.Name);
             Assert.True(pipeline.OsiReport.IsValid);
 
-            // 会话层是框架增强（extendable），不应被报成越界
+            // Modbus RTU 是三层协议：L1 物理 + L2 数据链路 + L7 应用；
+            // 框架自动挂载的 RequestScheduler 不计入协议堆栈
+            Assert.Equal("L1,L2,L7", pipeline.OsiReport.Provided.ToString());
+            Assert.DoesNotContain(pipeline.OsiReport.Components,
+                c => c.Instance is RequestScheduler);
             Assert.DoesNotContain(pipeline.OsiReport.Violations,
-                v => v.Kind == Osi.OsiViolationKind.OutOfProfile);
+                v => v.Kind == OsiViolationKind.OutOfProfile);
+        }
+
+        [Fact]
+        public void RequestSchedulerOptions_AreAppliedToPipelineAndScheduler()
+        {
+            var options = new RequestSchedulerOptions
+            {
+                MaxConnectRetries = 2,
+                ReconnectDelayMs = 50
+            };
+
+            using var pipeline = new CommunicationPipelineBuilder()
+                .UseTransport(new LoopbackTransport())
+                .UseProtocol(new ModbusRtuCodec(1))
+                .UseRequestSchedulerOptions(options)
+                .Build();
+
+            Assert.Same(options, pipeline.RequestSchedulerOptions);
+            var scheduler = Assert.IsType<RequestScheduler>(pipeline.RequestChannel);
+            Assert.Same(options, scheduler.Options);
         }
 
         [Fact]
@@ -104,8 +129,8 @@ namespace DeviceLink.Tests
             Assert.Equal("Modbus TCP", report!.Profile.Name);
 
             // 结论必须保持：Modbus TCP 没有会话层
-            Assert.True(report.Profile.Gaps.Contains(Osi.OsiLayer.Session));
-            Assert.False(report.Profile.Implemented.Contains(Osi.OsiLayer.Session));
+            Assert.True(report.Profile.Gaps.Contains(OsiLayer.Session));
+            Assert.False(report.Profile.Implemented.Contains(OsiLayer.Session));
         }
 
         [Fact]
@@ -118,7 +143,7 @@ namespace DeviceLink.Tests
                     .StrictOsi()
                     .Build());
 
-            Assert.True(ex is InvalidOperationException || ex is Osi.OsiStackViolationException);
+            Assert.True(ex is InvalidOperationException || ex is OsiStackViolationException);
         }
 
         // ─────────────────── 半帧不再被当成功响应 ───────────────────
@@ -187,7 +212,7 @@ namespace DeviceLink.Tests
             var dataLink = new DirectDataLink(
                 transport, new DelimiterFrameStrategy(new byte[] { 0 }));
 
-            using var session = new DirectSession(dataLink, new SessionOptions
+            using var session = new RequestScheduler(dataLink, new RequestSchedulerOptions
             {
                 MaxConnectRetries = 2,
                 ReconnectDelayMs = 1

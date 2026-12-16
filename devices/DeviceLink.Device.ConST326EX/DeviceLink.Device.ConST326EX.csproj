@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk">
+﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
 	  <TargetFrameworks>netstandard2.0;net6.0</TargetFrameworks>
@@ -11,8 +11,8 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<ProjectReference Include="../../core/DeviceLink.Session/DeviceLink.Session.csproj" />
-		<ProjectReference Include="../../core/DeviceLink.Protocol/DeviceLink.Protocol.csproj" />
-		<ProjectReference Include="../../core/DeviceLink.DeviceBase/DeviceLink.DeviceBase.csproj" />
+		<ProjectReference Include="../../core/stack/DeviceLink.Session/DeviceLink.Session.csproj" />
+		<ProjectReference Include="../../core/stack/DeviceLink.Protocol/DeviceLink.Protocol.csproj" />
+		<ProjectReference Include="../../core/app/DeviceLink.DeviceBase/DeviceLink.DeviceBase.csproj" />
 	</ItemGroup>
 </Project>

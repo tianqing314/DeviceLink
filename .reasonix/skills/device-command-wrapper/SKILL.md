@@ -82,7 +82,7 @@ public class XXXBase : DeviceBase
 
     #region 构造函数
     // 提供：IPAddress构造、string IP构造、DeviceCommSettings构造、串口构造
-    // 不提供 ISession 注入构造器
+    // 不提供 IRequestChannel 注入构造器
     #endregion
 
     #region 通用指令

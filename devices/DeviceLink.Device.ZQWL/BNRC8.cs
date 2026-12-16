@@ -4,7 +4,9 @@ using System.IO.Ports;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using DeviceLink.DeviceBase;
 using DeviceLink.Session;
+using DeviceLink.Requests;
 
 namespace DeviceLink.Device.ZQWL;
 
@@ -55,10 +57,15 @@ public class BNRC8 : BnrcRelayBase
         : base(ipAddress, port, address)
     { }
 
+    /// <summary>初始化（通过通信配置构造函数注入）。</summary>
+    public BNRC8(DeviceCommSettings settings, byte address = 1)
+        : base(settings, address)
+    { }
+
     /// <summary>初始化（测试用，直接注入会话层）。</summary>
     /// <param name="session">会话层实例</param>
     /// <param name="address">设备地址（默认 1）</param>
-    public BNRC8(ISession session, byte address = 1)
+    public BNRC8(IRequestChannel session, byte address = 1)
         : base(session, address)
     { }
 
