@@ -110,6 +110,8 @@ namespace DeviceLink.Pipeline
 
         /// <summary>
         /// 配置应用层请求调度参数，调度器留给框架自动创建（<see cref="RequestScheduler"/>）。
+        /// 不能与 <see cref="UseRequestChannel"/> 同时使用 —— 显式注入请求通道时不会创建调度器，
+        /// 两者同时配置会在 <see cref="Build"/> 抛出 <see cref="InvalidOperationException"/>。
         /// </summary>
         /// <param name="options">请求调度配置</param>
         /// <returns>构建器</returns>
@@ -182,6 +184,13 @@ namespace DeviceLink.Pipeline
         {
             if (_protocol == null)
                 throw new InvalidOperationException("必须设置协议层");
+
+            // 显式请求通道（如 MqttSession）会跳过 RequestScheduler 的创建，
+            // 此时再配置调度参数只会被静默忽略 —— 直接报错，避免“配置看似生效实则没有”。
+            if (_requestChannel != null && _requestSchedulerOptions != null)
+                throw new InvalidOperationException(
+                    "已显式提供请求通道（如 MqttSession），不能再配置 RequestSchedulerOptions；" +
+                    "RequestScheduler 只在未提供请求通道时由框架自动创建。");
 
             var logger = _loggerFactory?.CreateLogger("DeviceLink.Pipeline");
 

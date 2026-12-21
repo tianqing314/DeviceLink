@@ -28,36 +28,6 @@ namespace DeviceLink.DeviceBase
         public IFrameStrategy? FrameStrategy { get; set; }
 
         /// <summary>
-        /// 接收超时时间（毫秒），默认 5000ms
-        /// 蓝牙设备建议设置为 10000ms 或更长
-        /// </summary>
-        public int ReceiveTimeoutMs { get; set; } = 5000;
-
-        /// <summary>
-        /// 接收空闲超时时间（毫秒），默认 50ms
-        /// </summary>
-        public int ReceiveIdleTimeoutMs { get; set; } = 50;
-
-        /// <summary>
-        /// 连接失败/断开时的最大重连重发次数，默认 0（不重连）。
-        /// 蓝牙链路容易断，建议设为 2-3 次 —— 但只在"请求确定未送达"时才真正重发。
-        /// </summary>
-        public int MaxConnectRetries
-        {
-            get => RequestSchedulerOptions.MaxConnectRetries;
-            set => RequestSchedulerOptions.MaxConnectRetries = value;
-        }
-
-        /// <summary>
-        /// 重连间隔（毫秒），默认 300ms
-        /// </summary>
-        public int ReconnectDelayMs
-        {
-            get => RequestSchedulerOptions.ReconnectDelayMs;
-            set => RequestSchedulerOptions.ReconnectDelayMs = value;
-        }
-
-        /// <summary>
         /// 初始化蓝牙通讯配置
         /// </summary>
         public BluetoothSettings()
@@ -102,15 +72,9 @@ namespace DeviceLink.DeviceBase
         /// <returns>通讯管道</returns>
         protected internal override CommunicationPipeline CreatePipeline(IProtocolCodec codec)
         {
-            var dataLinkOptions = new DataLinkOptions
-            {
-                ReceiveTimeoutMs = ReceiveTimeoutMs,
-                ReceiveIdleTimeoutMs = ReceiveIdleTimeoutMs
-            };
-
             return BuildPipeline(
                 new BluetoothTransport(BluetoothOptions),
-                codec, FrameStrategy, Delimiter, dataLinkOptions);
+                codec, FrameStrategy, Delimiter);
         }
     }
 }

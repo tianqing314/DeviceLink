@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Text;
 
 namespace DeviceLink.Protocol
@@ -42,21 +43,22 @@ namespace DeviceLink.Protocol
         public byte[] Encode(Command command)
         {
             // 解析命令ID，格式：功能码.寄存器地址.寄存器数量
-            // 例如："3.0.10" 表示读取从地址0开始的10个保持寄存器
+            // 每个字段均支持十进制或 0x 前缀十六进制，
+            // 例如："3.0.10"（十进制）等价于 "0x03.0x0000.0x0A"（十六进制）
             var parts = command.Id.Split('.');
             if (parts.Length < 2)
                 throw new ProtocolException($"Modbus命令ID格式错误: {command.Id}，应为'功能码.寄存器地址[.寄存器数量]'");
 
-            byte functionCode = byte.Parse(parts[0]);
-            ushort registerAddress = ushort.Parse(parts[1]);
+            byte functionCode = ParseByte(parts[0]);
+            ushort registerAddress = ParseUInt16(parts[1]);
             ushort registerCount;
             if (parts.Length >= 3)
             {
-                registerCount = ushort.Parse(parts[2]);
+                registerCount = ParseUInt16(parts[2]);
             }
             else if (command.Parameters.Length > 0)
             {
-                registerCount = ushort.Parse(command.Parameters[0]);
+                registerCount = ParseUInt16(command.Parameters[0]);
             }
             else
             {
@@ -76,7 +78,7 @@ namespace DeviceLink.Protocol
                 if (command.Parameters.Length < 2)
                     throw new ProtocolException("写单个寄存器需要提供写入值");
 
-                ushort value = ushort.Parse(command.Parameters[1]);
+                ushort value = ParseUInt16(command.Parameters[1]);
                 data = new byte[6];
                 data[0] = functionCode;
                 data[1] = (byte)(registerAddress >> 8);
@@ -92,7 +94,7 @@ namespace DeviceLink.Protocol
                 var values = new ushort[command.Parameters.Length - 1];
                 for (int i = 1; i < command.Parameters.Length; i++)
                 {
-                    values[i - 1] = ushort.Parse(command.Parameters[i]);
+                    values[i - 1] = ParseUInt16(command.Parameters[i]);
                 }
 
                 int dataLength = 7 + values.Length * 2;
@@ -113,7 +115,7 @@ namespace DeviceLink.Protocol
             else if (functionCode == 0x29) // F41: 写寄存器（PS02自定义，支持原始数据写入）
             {
                 // 命令格式：Command.Write("41.地址", "数据长度", "数据字节1", "数据字节2", ...)
-                // 或通过 Command.Data 传入原始字节数组
+                // 数值均支持十进制或 0x 前缀十六进制，或通过 Command.Data 传入原始字节数组
                 byte[] payload;
                 if (command.Data != null && command.Data.Length > 0)
                 {
@@ -124,7 +126,7 @@ namespace DeviceLink.Protocol
                     payload = new byte[command.Parameters.Length];
                     for (int i = 0; i < command.Parameters.Length; i++)
                     {
-                        payload[i] = byte.Parse(command.Parameters[i]);
+                        payload[i] = ParseByte(command.Parameters[i]);
                     }
                 }
                 else
@@ -232,6 +234,38 @@ namespace DeviceLink.Protocol
             }
 
             return Array.Empty<ushort>();
+        }
+
+        /// <summary>
+        /// 解析命令中的 16 位数值字段：支持十进制（如 "40"）和 0x 前缀十六进制（如 "0x28"）。
+        /// </summary>
+        /// <param name="text">待解析文本</param>
+        /// <returns>解析后的数值</returns>
+        private static ushort ParseUInt16(string text)
+        {
+            if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!ushort.TryParse(text.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort hexValue))
+                    throw new ProtocolException($"Modbus命令数值字段格式错误: {text}（应为十进制或 0x 前缀十六进制）");
+                return hexValue;
+            }
+
+            if (!ushort.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out ushort value))
+                throw new ProtocolException($"Modbus命令数值字段格式错误: {text}（应为十进制或 0x 前缀十六进制）");
+            return value;
+        }
+
+        /// <summary>
+        /// 解析命令中的 8 位数值字段：支持十进制和 0x 前缀十六进制，并校验字节范围。
+        /// </summary>
+        /// <param name="text">待解析文本</param>
+        /// <returns>解析后的字节值</returns>
+        private static byte ParseByte(string text)
+        {
+            ushort value = ParseUInt16(text);
+            if (value > byte.MaxValue)
+                throw new ProtocolException($"Modbus命令数值字段超出字节范围: {text}");
+            return (byte)value;
         }
 
     }

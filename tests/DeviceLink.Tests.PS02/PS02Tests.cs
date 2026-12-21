@@ -41,8 +41,8 @@ namespace DeviceLink.Tests.PS02
             settings.Transport.OnSend += rawData =>
             {
                 // rawData 是 CPPI V3 帧（已包含 CPPI V3 包装）
-                // 使用独立的帧策略解析
-                var parseStrategy = new CpplV3FrameStrategy();
+                // 使用独立的组合帧策略解析/封装（内含 Modbus CRC16 与 CPPI V3 封装）
+                var parseStrategy = new ModbusOverCpplV3FrameStrategy();
                 if (parseStrategy.TryParseFrame(rawData, out _, out byte[] modbusData))
                 {
                     // modbusData 是不含 CRC 的 Modbus 数据
@@ -176,6 +176,54 @@ namespace DeviceLink.Tests.PS02
             await ps02.CloseAsync();
         }
 
+        [Fact]
+        public async Task ModbusRtuMode_GetSerialNumberAsync_ShouldUseRawModbusRtu()
+        {
+            // 纯 Modbus RTU 直连模式：L2 应直接使用 ModbusRtuFrameStrategy，而不是 CPPI V3 封装
+            var settings = new CpplV3LoopbackSettings(new ModbusRtuFrameStrategy(1));
+            var ps02 = new Ps02Device(settings, 1, PS02FrameMode.ModbusRtu);
+            byte[]? sentFrame = null;
+
+            settings.Transport.OnSend += rawData =>
+            {
+                sentFrame = rawData;
+                if (rawData.Length >= 6 && rawData[0] == 0x01 && rawData[1] == 0x28)
+                {
+                    var payload = new System.Collections.Generic.List<byte> { 0x01, 0x28, 0x0C };
+                    payload.AddRange(System.Text.Encoding.ASCII.GetBytes("C1025D010001"));
+                    var data = payload.ToArray();
+                    ushort crc = ModbusCrc16.Compute(data, 0, data.Length);
+                    var response = new byte[data.Length + 2];
+                    Array.Copy(data, response, data.Length);
+                    response[data.Length] = (byte)(crc & 0xFF);
+                    response[data.Length + 1] = (byte)((crc >> 8) & 0xFF);
+                    settings.Transport.EnqueueReceive(response);
+                }
+            };
+
+            await ps02.OpenAsync();
+            var serialNumber = await ps02.GetSerialNumberAsync();
+            await ps02.CloseAsync();
+
+            Assert.Equal("C1025D010001", serialNumber);
+            // 发送帧直接是 Modbus RTU 请求（不含 CPPI V3 帧头），CRC 由 ModbusRtuFrameStrategy 追加
+            Assert.NotNull(sentFrame);
+            Assert.Equal(8, sentFrame!.Length);
+            Assert.Equal(new byte[] { 0x01, 0x28, 0x51, 0xA0, 0x00, 0x06 }, sentFrame![..6]);
+        }
+
+        [Fact]
+        public async Task ModbusRtuMode_ConverterOnlyCommand_ShouldThrowNotSupported()
+        {
+            var settings = new CpplV3LoopbackSettings(new ModbusRtuFrameStrategy(1));
+            var ps02 = new Ps02Device(settings, 1, PS02FrameMode.ModbusRtu);
+
+            await ps02.OpenAsync();
+            await Assert.ThrowsAsync<NotSupportedException>(
+                () => ps02.GetConverterFirmwareVersionAsync());
+            await ps02.CloseAsync();
+        }
+
         // ═══════════════════════════════════════════════════════════
         // 固件版本读取测试
         // ═══════════════════════════════════════════════════════════
@@ -247,7 +295,7 @@ namespace DeviceLink.Tests.PS02
             await ps02.OpenAsync();
             var precision = await ps02.GetPrecisionAsync();
 
-            Assert.Equal((ushort)10, precision);
+            Assert.Equal(0.1, precision, 3);
             await ps02.CloseAsync();
         }
 
@@ -464,7 +512,7 @@ namespace DeviceLink.Tests.PS02
             var ps02 = new Ps02Device("COM99", (byte)1);
 
             Assert.NotNull(ps02);
-            Assert.Equal("PS02", ps02.Name);
+            Assert.Equal("PS02@COM99", ps02.Name);
         }
 
         // ═══════════════════════════════════════════════════════════
@@ -565,8 +613,8 @@ namespace DeviceLink.Tests.PS02
             {
                 if (funcCode == 0x0105)
                 {
-                    // 验证写入的数据
-                    var received = System.Text.Encoding.ASCII.GetString(data);
+                    // 验证写入的数据（转接板序列号以 NUL 结尾）
+                    var received = System.Text.Encoding.ASCII.GetString(data).TrimEnd('\0');
                     Assert.Equal(newNumber, received);
                     return new byte[] { 0x00 }; // 成功
                 }
@@ -771,6 +819,14 @@ namespace DeviceLink.Tests.PS02
 
             SetupRawConverterSimulation(settings, (funcCode, _) =>
             {
+                if (funcCode == 0x0300)
+                {
+                    return new byte[] { 0x00 }; // 扫描指令成功
+                }
+                if (funcCode == 0x0301)
+                {
+                    return new byte[] { 0x00, 0x03 }; // 扫描结果：Rs485
+                }
                 if (funcCode == 0x0400)
                 {
                     // 转接板包装：CPPI 错误码(0x00) + Modbus 响应
@@ -811,6 +867,14 @@ namespace DeviceLink.Tests.PS02
 
             SetupRawConverterSimulation(settings, (funcCode, _) =>
             {
+                if (funcCode == 0x0300)
+                {
+                    return new byte[] { 0x00 }; // 扫描指令成功
+                }
+                if (funcCode == 0x0301)
+                {
+                    return new byte[] { 0x00, 0x03 }; // 扫描结果：Rs485
+                }
                 if (funcCode == 0x0400)
                 {
                     // 只有错误码，没有 Modbus 响应
@@ -906,10 +970,10 @@ namespace DeviceLink.Tests.PS02
             await ps02.SetVoltageOutputViaConverterAsync(DebugVoltageOutput.Voltage10V);
             await ps02.CloseAsync();
 
-            // 0.5V：01 29 80 03 00 01 02 06 66 67 5F
-            Assert.Contains(sentFrames, f => f.SequenceEqual(new byte[] { 0x01, 0x29, 0x80, 0x03, 0x00, 0x01, 0x02, 0x06, 0x66, 0x67, 0x5F }));
-            // 10V：01 29 80 03 00 01 02 7F FF 84 A5
-            Assert.Contains(sentFrames, f => f.SequenceEqual(new byte[] { 0x01, 0x29, 0x80, 0x03, 0x00, 0x01, 0x02, 0x7F, 0xFF, 0x84, 0xA5 }));
+            // 0.5V：01 29 80 03 00 01 02 0A 3D 23 A4
+            Assert.Contains(sentFrames, f => f.SequenceEqual(new byte[] { 0x01, 0x29, 0x80, 0x03, 0x00, 0x01, 0x02, 0x0A, 0x3D, 0x23, 0xA4 }));
+            // 10V：01 29 80 03 00 01 02 CC CC B1 80
+            Assert.Contains(sentFrames, f => f.SequenceEqual(new byte[] { 0x01, 0x29, 0x80, 0x03, 0x00, 0x01, 0x02, 0xCC, 0xCC, 0xB1, 0x80 }));
         }
     }
 }

@@ -29,7 +29,7 @@ namespace DeviceLink.Tests.ZQWL
         public BNRC32NetworkTests()
         {
             // 从环境变量读取配置
-            _ipAddress = Environment.GetEnvironmentVariable("BNRC32_IP") ?? "192.168.45.103";
+            _ipAddress = Environment.GetEnvironmentVariable("BNRC32_IP") ?? "192.168.45.101";
             _port = int.TryParse(Environment.GetEnvironmentVariable("BNRC32_PORT"), out int port) ? port : 1030;
             _address = 1; // 默认设备地址
         }

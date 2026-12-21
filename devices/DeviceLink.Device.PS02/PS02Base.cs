@@ -1,6 +1,7 @@
 ﻿using DeviceLink.DataLink;
 using DeviceLink.DeviceBase;
 using DeviceLink.Protocol;
+using DeviceLink.Requests;
 using DeviceLink.Transport;
 using System.IO.Ports;
 using System.Net;
@@ -27,17 +28,61 @@ namespace DeviceLink.Device.PS02;
 /// </summary>
 public class PS02Base : DeviceBase.DeviceBase
 {
-    private readonly ModbusRtuCodec _codec;
     private readonly byte _slaveAddress;
+    private readonly PS02FrameMode _frameMode;
+
+    private ModbusRtuCodec ModbusCodec => (ModbusRtuCodec)Codec;
+
     /// <summary>
-    /// CPPI V3 帧策略（目标地址 0x000123，与转换板通讯）。
+    /// CPPI V3 原始帧策略（目标地址 0x000123，源地址 0x112236），
+    /// 用于转接板指令与 Modbus 转发（0x0400）等非管道原始帧收发；所有原始帧共用同一实例，流水号单调递增。
     /// </summary>
     private readonly CpplV3FrameStrategy _cppiV3FrameStrategy;
 
     /// <summary>
-    /// 转接板专用帧策略 —— 与 _cppiV3FrameStrategy 共用同一地址，仅流水号独立。
+    /// Modbus over CPPI V3 组合帧策略，仅用于发送日志。
+    /// 独立实例：流水号与管道内策略从相同初值同步递增，使日志帧与真实发送帧一致。
     /// </summary>
-    private readonly CpplV3FrameStrategy _converterFrameStrategy;
+    private readonly ModbusOverCpplV3FrameStrategy _logFrameStrategy;
+
+    /// <summary>
+    /// OWI 模式切换指令的响应超时（毫秒）。
+    /// 该指令经转接板转发 F41 写寄存器 0x8000，转接板需要等下游模块应答后再回帧，
+    /// 实测耗时明显长于普通转接板指令（普通指令约 200 ms）。原先取 1 秒会导致误判超时，
+    /// 这里放宽到 5 秒；超时仍按失败处理（不能把「未收到应答」当作成功）。
+    /// </summary>
+    private const int OwiSwitchTimeoutMs = 5000;
+
+    /// <summary>
+    /// 「转接板 Modbus 转发(0x0400)」默认响应超时（毫秒）。
+    /// 现场实测：下游模块在 485 通道上时转发应答 ≤ 150 ms；模块不在 485（扫描结果=NotConnected）时
+    /// 转接板**根本不会回帧**，此时等 15 s 毫无意义，只会把自检拖死。这里收敛到 3 s，靠重试 + 通道自检恢复。
+    /// </summary>
+    private const int ForwardResponseTimeoutMs = 3000;
+
+    /// <summary>
+    /// 转发重试间隔（毫秒）。原 200 ms 对 32 寄存器长报文（64 字节 + 转接板封装）过短，
+    /// 上一拍的迟到应答还没落地就重发，只会继续错位。
+    /// </summary>
+    private const int ForwardRetryDelayMs = 500;
+
+    /// <summary>
+    /// 转发通道自检/恢复窗口（毫秒）：窗口内周期性重发扫描并轮询「扫描结果」，
+    /// 等模块回到 Rs485 再继续（等价老平台程序的「持续扫描直到扫到」）。
+    /// 现场实测：模块掉线后重新扫回 Rs485 需要 3.5~6 s，3 s 窗口根本不够，故放宽到 8 s。
+    /// </summary>
+    private const int ForwardChannelWaitMs = 8000;
+
+    /// <summary>
+    /// 接收空闲判帧超时（毫秒）。PS02 响应帧可能被拆成多段到达，
+    /// 100ms 空隙会把帧误判为结束导致截断，这里放宽到 1s。
+    /// 帧解析成功仍会立即返回，不影响正常响应速度。
+    /// </summary>
+    private const int Ps02ReceiveIdleTimeoutMs = 1000;
+
+    private const int ConverterSerialNumberMaxBytes = 16;
+    private const int StandardBoardSerialNumberMaxBytes = 16;
+    private const int StandardBoardFirmwareVersionMaxBytes = 32;
 
     /// <summary>
     /// 转接板响应首次字节超时（毫秒）。
@@ -48,7 +93,7 @@ public class PS02Base : DeviceBase.DeviceBase
     /// <summary>
     /// 转接板响应接收空闲超时（毫秒）—— 连续无新数据视为一帧收完。
     /// </summary>
-    private const int ConverterIdleTimeoutMs = 100;
+    private const int ConverterIdleTimeoutMs = Ps02ReceiveIdleTimeoutMs;
 
 
     #region 构造函数
@@ -74,18 +119,23 @@ public class PS02Base : DeviceBase.DeviceBase
     /// <param name="slaveAddress">
     /// Modbus从站地址（默认1）
     /// </param>
+    /// <param name="frameMode">
+    /// 通信承载模式（默认经转接板 CPPI V3；可选纯 Modbus RTU 直连）
+    /// </param>
     public PS02Base(string serialPortName, int baudRate = 9600, int dataBits = 8,
-        StopBits stopBits = StopBits.One, Parity parity = Parity.None, byte slaveAddress = 1)
+        StopBits stopBits = StopBits.One, Parity parity = Parity.None, byte slaveAddress = 1,
+        PS02FrameMode frameMode = PS02FrameMode.CpplV3)
         : base(serialPortName, baudRate, dataBits, stopBits, parity,
             new ModbusRtuCodec(slaveAddress),
-            CreateCppiV3Strategy())
+            CreateFrameStrategy(slaveAddress, frameMode))
     {
-        _codec = (ModbusRtuCodec)Codec;
         _slaveAddress = slaveAddress;
-        _cppiV3FrameStrategy = CreateCppiV3Strategy();
+        _frameMode = frameMode;
+        _cppiV3FrameStrategy = CreateCppiV3Strategy(initialSequenceNumber: 0x01);
+        _logFrameStrategy = CreateModbusOverCpplV3Strategy();
 
-        // 转接板专用帧策略：与 DataLink 同地址，流水号从 0x01 开始
-        _converterFrameStrategy = CreateCppiV3Strategy(initialSequenceNumber: 0x01);
+        // 日志中的设备名带上端口号：多工位/多串口并行时，否则日志里全是 "PS02"，无法区分是哪一路
+        Name = $"PS02@{serialPortName}";
     }
 
     /// <summary>
@@ -98,14 +148,38 @@ public class PS02Base : DeviceBase.DeviceBase
     /// Modbus从站地址（默认1）
     /// </param>
     public PS02Base(string serialPortName, byte slaveAddress = 1)
-        : base(serialPortName, new ModbusRtuCodec(slaveAddress), CreateCppiV3Strategy())
+        : base(serialPortName, new ModbusRtuCodec(slaveAddress),
+            CreateFrameStrategy(slaveAddress, PS02FrameMode.CpplV3))
     {
-        _codec = (ModbusRtuCodec)Codec;
         _slaveAddress = slaveAddress;
-        _cppiV3FrameStrategy = CreateCppiV3Strategy();
+        _frameMode = PS02FrameMode.CpplV3;
+        _cppiV3FrameStrategy = CreateCppiV3Strategy(initialSequenceNumber: 0x01);
+        _logFrameStrategy = CreateModbusOverCpplV3Strategy();
 
-        // 转接板专用帧策略：与 DataLink 同地址，流水号从 0x01 开始
-        _converterFrameStrategy = CreateCppiV3Strategy(initialSequenceNumber: 0x01);
+        Name = $"PS02@{serialPortName}";
+    }
+
+    /// <summary>
+    /// 构造函数（串口通讯，显式指定通信承载模式）
+    /// </summary>
+    /// <param name="serialPortName">
+    /// 串口号（如 COM3）
+    /// </param>
+    /// <param name="frameMode">
+    /// 通信承载模式（CpplV3=经转接板；ModbusRtu=纯 Modbus RTU 直连）
+    /// </param>
+    /// <param name="slaveAddress">
+    /// Modbus从站地址（默认1）
+    /// </param>
+    public PS02Base(string serialPortName, PS02FrameMode frameMode, byte slaveAddress = 1)
+        : base(serialPortName, new ModbusRtuCodec(slaveAddress), CreateFrameStrategy(slaveAddress, frameMode))
+    {
+        _slaveAddress = slaveAddress;
+        _frameMode = frameMode;
+        _cppiV3FrameStrategy = CreateCppiV3Strategy(initialSequenceNumber: 0x01);
+        _logFrameStrategy = CreateModbusOverCpplV3Strategy();
+
+        Name = $"PS02@{serialPortName}";
     }
 
     /// <summary>
@@ -120,15 +194,19 @@ public class PS02Base : DeviceBase.DeviceBase
     /// <param name="slaveAddress">
     /// Modbus从站地址（默认1）
     /// </param>
-    public PS02Base(IPAddress ipAddress, int port, byte slaveAddress = 1)
-        : base(ipAddress, port, new ModbusRtuCodec(slaveAddress), CreateCppiV3Strategy())
+    /// <param name="frameMode">
+    /// 通信承载模式（默认经转接板 CPPI V3；可选纯 Modbus RTU 透传）
+    /// </param>
+    public PS02Base(IPAddress ipAddress, int port, byte slaveAddress = 1,
+        PS02FrameMode frameMode = PS02FrameMode.CpplV3)
+        : base(ipAddress, port, new ModbusRtuCodec(slaveAddress), CreateFrameStrategy(slaveAddress, frameMode))
     {
-        _codec = (ModbusRtuCodec)Codec;
         _slaveAddress = slaveAddress;
-        _cppiV3FrameStrategy = CreateCppiV3Strategy();
+        _frameMode = frameMode;
+        _cppiV3FrameStrategy = CreateCppiV3Strategy(initialSequenceNumber: 0x01);
+        _logFrameStrategy = CreateModbusOverCpplV3Strategy();
 
-        // 转接板专用帧策略：与 DataLink 同地址，流水号从 0x01 开始
-        _converterFrameStrategy = CreateCppiV3Strategy(initialSequenceNumber: 0x01);
+        Name = $"PS02@{ipAddress}:{port}";
     }
 
     /// <summary>
@@ -140,15 +218,24 @@ public class PS02Base : DeviceBase.DeviceBase
     /// <param name="slaveAddress">
     /// Modbus从站地址（默认1）
     /// </param>
-    public PS02Base(DeviceCommSettings settings, byte slaveAddress = 1)
-        : base(settings, new ModbusRtuCodec(slaveAddress), CreateCppiV3Strategy())
+    /// <param name="frameMode">
+    /// 通信承载模式（默认经转接板 CPPI V3；可选纯 Modbus RTU 直连）
+    /// </param>
+    public PS02Base(DeviceCommSettings settings, byte slaveAddress = 1,
+        PS02FrameMode frameMode = PS02FrameMode.CpplV3)
+        : base(settings, new ModbusRtuCodec(slaveAddress), CreateFrameStrategy(slaveAddress, frameMode))
     {
-        _codec = (ModbusRtuCodec)Codec;
         _slaveAddress = slaveAddress;
-        _cppiV3FrameStrategy = CreateCppiV3Strategy();
+        _frameMode = frameMode;
+        _cppiV3FrameStrategy = CreateCppiV3Strategy(initialSequenceNumber: 0x01);
+        _logFrameStrategy = CreateModbusOverCpplV3Strategy();
 
-        // 转接板专用帧策略：与 DataLink 同地址，流水号从 0x01 开始
-        _converterFrameStrategy = CreateCppiV3Strategy(initialSequenceNumber: 0x01);
+        Name = settings switch
+        {
+            SerialPortSettings sp => $"PS02@{sp.PortName}",
+            TcpSettings tcp => $"PS02@{tcp.IpAddress}:{tcp.Port}",
+            _ => "PS02"
+        };
     }
 
     /// <summary>
@@ -161,7 +248,7 @@ public class PS02Base : DeviceBase.DeviceBase
     }
 
     /// <summary>
-    /// 创建 CPPI V3 帧策略（目标地址 0x000123，源地址 0x112236）。
+    /// 创建 CPPI V3 原始帧策略（目标地址 0x000123，源地址 0x112236）。
     /// </summary>
     private static CpplV3FrameStrategy CreateCppiV3Strategy(byte initialSequenceNumber = 0x10)
     {
@@ -169,6 +256,35 @@ public class PS02Base : DeviceBase.DeviceBase
             targetAddress: new byte[] { 0x23, 0x01, 0x00 },
             sourceAddress: new byte[] { 0x36, 0x22, 0x11 },
             initialSequenceNumber: initialSequenceNumber);
+    }
+
+    /// <summary>
+    /// 创建 Modbus over CPPI V3 组合帧策略（自动追加/剥离 Modbus CRC16）。
+    /// </summary>
+    private static ModbusOverCpplV3FrameStrategy CreateModbusOverCpplV3Strategy(byte initialSequenceNumber = 0x10)
+    {
+        return new ModbusOverCpplV3FrameStrategy(CreateCppiV3Strategy(initialSequenceNumber));
+    }
+
+    /// <summary>
+    /// 按通信承载模式选择数据链路帧策略：
+    /// CPPI V3 → Modbus over CPPI V3 组合策略；纯 Modbus RTU → 标准 ModbusRtuFrameStrategy。
+    /// </summary>
+    private static IFrameStrategy CreateFrameStrategy(byte slaveAddress, PS02FrameMode frameMode)
+    {
+        return frameMode == PS02FrameMode.ModbusRtu
+            ? new ModbusRtuFrameStrategy(slaveAddress)
+            : CreateModbusOverCpplV3Strategy();
+    }
+
+    /// <summary>
+    /// 校验当前是否为 CPPI V3 转接板模式；转接板专属功能在纯 Modbus RTU 模式下不可用。
+    /// </summary>
+    private void EnsureCpplV3(string operation)
+    {
+        if (_frameMode != PS02FrameMode.CpplV3)
+            throw new NotSupportedException(
+                $"{operation} 仅支持 CPPI V3 转接板链路，当前设备运行在纯 Modbus RTU 模式");
     }
 
     #endregion 构造函数
@@ -187,13 +303,61 @@ public class PS02Base : DeviceBase.DeviceBase
 
         try
         {
-            var cppiV3Frame = _cppiV3FrameStrategy.BuildFrame(request);
-            CommunicationLogger.LogRaw(Name, ">>> CPPI V3 发送帧", cppiV3Frame);
+            if (_frameMode == PS02FrameMode.CpplV3)
+            {
+                var cppiV3Frame = _logFrameStrategy.BuildFrame(request);
+                CommunicationLogger.LogRaw(Name, ">>> CPPI V3 发送帧", cppiV3Frame);
+            }
+            else
+            {
+                var rtuFrame = new ModbusRtuFrameStrategy(_slaveAddress).BuildFrame(request);
+                CommunicationLogger.LogRaw(Name, ">>> Modbus RTU 发送帧", rtuFrame);
+            }
         }
         catch (Exception ex)
         {
-            CommunicationLogger.LogError(Name, "构建 CPPI V3 帧失败", ex);
+            CommunicationLogger.LogError(Name, "构建发送帧日志失败", ex);
         }
+    }
+
+    /// <summary>
+    /// 发送命令并接收响应。
+    /// 在基类收发流程之外补充两件事：
+    /// 1. 写命令（F41）发送前清一次接收缓冲，吃掉上一条指令在途的迟到/重复应答；
+    /// 2. 识别转接板对「Modbus 转发失败」只回 1 字节错误码（100~113）的情况并按可重试错误上抛。
+    /// </summary>
+    protected override async Task<byte[]> SendAsync(Command command, CancellationToken ct = default)
+    {
+        // 写命令（F41）的确认帧最容易被"上一条指令在途的迟到/重复应答"顶掉，
+        // 因此发送前先清一次缓冲、静默片刻再清一次，把在途字节吃掉。
+        if (command.Kind == CommandKind.Write)
+        {
+            await DrainReceiveBufferAsync(ct);
+            await Task.Delay(30, ct);
+            await DrainReceiveBufferAsync(ct);
+        }
+
+        var response = await base.SendAsync(command, ct).ConfigureAwait(false);
+
+        // 转接板对「Modbus 转发失败」只回 1 字节错误码（100~113），没有 Modbus 响应体。
+        // 这类应答必须在这里按「转接板返回错误」上抛：否则下游解码器只会报
+        // 「响应长度不足」「序列号响应无效：长度=1」，重试日志看起来像随机失败
+        // （现场：写模块 SN 时 0x6E=110，读 AD 码时 0x70=112）。
+        // 合法的 Modbus 响应最短也有 3 字节（从站+功能+异常码，CRC 已被链路层剥离），故长度=1 必为错误码。
+        if (response.Length == 1 && response[0] != 0)
+        {
+            var code = response[0];
+            var codeName = Enum.IsDefined(typeof(ConverterErrorCode), code)
+                ? ((ConverterErrorCode)code).ToString()
+                : $"未知错误({code})";
+            CommunicationLogger.LogError(Name,
+                $"转接板 Modbus 转发失败: {codeName}({code})，命令 {command.Id}");
+            throw new DeviceDecodeException(
+                $"转接板 Modbus 转发失败: {codeName}({code})（命令 {command.Id}）；" +
+                "通常为下游模块无应答或应答异常（模块未上电/接线不良/OWI 未启用），可重试");
+        }
+
+        return response;
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -215,10 +379,10 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task<ushort> ReadRegisterAsync(ushort registerAddress, CancellationToken ct = default)
     {
         return await SendForResultAsync(
-            Command.Read($"3.{registerAddress}.1"),
+            Command.Read(0x03, registerAddress, 1),
             raw =>
             {
-                var registers = _codec.ExtractRegisters(raw);
+                var registers = ModbusCodec.ExtractRegisters(raw);
                 return registers.Length > 0 ? registers[0] : (ushort)0;
             },
             ct);
@@ -242,8 +406,8 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task<ushort[]> ReadRegistersAsync(ushort startAddress, ushort count, CancellationToken ct = default)
     {
         return await SendForResultAsync(
-            Command.Read($"3.{startAddress}.{count}"),
-            raw => _codec.ExtractRegisters(raw),
+            Command.Read(0x03, startAddress, count),
+            raw => ModbusCodec.ExtractRegisters(raw),
             ct);
     }
 
@@ -265,7 +429,7 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task<byte[]> ReadRegistersF40Async(ushort registerAddress, ushort count, CancellationToken ct = default)
     {
         return await SendForResultAsync(
-            Command.Read($"40.{registerAddress}.{count}"),
+            Command.Read(0x28, registerAddress, count),
             raw => raw,
             ct);
     }
@@ -290,9 +454,68 @@ public class PS02Base : DeviceBase.DeviceBase
             count++;
         }
 
-        var command = Command.Write($"41.{registerAddress}", count.ToString());
+        var command = Command.Write(0x29, registerAddress, count.ToString());
         command.Data = data;
-        await SendNonQueryAsync(command, ct);
+
+        // 写确认偶发丢失/错位：转接板返回的可能是上一条指令的迟到应答（响应头错误），
+        // 也可能是被截断的脏帧（长度=1）。这类失败重发即可恢复，不能直接判为设备故障，
+        // 否则任务流程会在写 SN 这一步随机失败、手工重试又能通过。
+        const int maxAttempts = 3;
+        Exception lastError = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            try
+            {
+                await SendForResultAsync(
+                    command,
+                    raw =>
+                    {
+                        var normalized = NormalizeModbusResponse(raw);
+                        if (normalized == null || normalized.Length < 6)
+                        {
+                            throw new DeviceException(
+                                $"F41 写入确认响应无效: 长度={normalized?.Length ?? 0}，期望至少 6 字节，原始数据={BitConverter.ToString(raw ?? Array.Empty<byte>())}");
+                        }
+
+                        if (normalized[0] != _slaveAddress || normalized[1] != 0x29)
+                        {
+                            throw new DeviceException(
+                                $"F41 写入确认响应头错误: {BitConverter.ToString(normalized)}");
+                        }
+
+                        ushort responseAddress = (ushort)((normalized[2] << 8) | normalized[3]);
+                        ushort responseCount = (ushort)((normalized[4] << 8) | normalized[5]);
+                        if (responseAddress != registerAddress || responseCount != count)
+                        {
+                            throw new DeviceException(
+                                $"F41 写入确认不匹配: 地址=0x{responseAddress:X4}、数量={responseCount}，" +
+                                $"期望地址=0x{registerAddress:X4}、数量={count}");
+                        }
+
+                        return true;
+                    },
+                    ct);
+
+                return;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is DeviceException || ex is RequestException)
+            {
+                lastError = ex;
+                if (attempt >= maxAttempts || ct.IsCancellationRequested)
+                    break;
+
+                CommunicationLogger.LogInfo(Name,
+                    $"F41 写入寄存器 0x{registerAddress:X4} 第 {attempt}/{maxAttempts} 次确认失败，清理残留响应后重试: {ex.Message}");
+                await DrainReceiveBufferAsync(ct);
+                await Task.Delay(200, ct);
+            }
+        }
+
+        throw lastError ?? new DeviceException($"F41 写入寄存器 0x{registerAddress:X4} 失败");
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -307,31 +530,59 @@ public class PS02Base : DeviceBase.DeviceBase
     /// 取消令牌
     /// </param>
     /// <returns>
-    /// 压力值（kPa），无效时返回 NaN
+    /// 实时压力值（kPa），无效时返回 NaN。
     /// </returns>
     public async Task<double> GetPressureAsync(CancellationToken ct = default)
     {
         return await SendForResultAsync(
-            Command.Read("3.2.2"),
-            raw => ParseFloat32BigEndian(raw, 3),
+            Command.Read(0x03, PS02Registers.Pressure, 2),
+            raw => ParseFloat32BigEndian(NormalizeModbusResponse(raw), 3),
             ct);
     }
 
     /// <summary>
-    /// 通过 F40 读取实时压力值（寄存器 0x0002-0x0003）
+    /// 通过 F40 读取清零后的实时压力值。
+    /// PS02 不支持使用 F40 读取 0x0002-0x0003，因此改读调试寄存器 0x700C-0x700D。
     /// </summary>
     /// <param name="ct">
     /// 取消令牌
     /// </param>
     /// <returns>
-    /// 压力值（kPa），无效时返回 NaN
+    /// 清零后的压力值（kPa）。
     /// </returns>
-    public async Task<double> GetPressureF40Async(CancellationToken ct = default)
+    public Task<double> GetPressureF40Async(CancellationToken ct = default)
     {
-        return await SendForResultAsync(
-            Command.Read("40.2.2"),
-            raw => ParseFloat32BigEndian(raw, 4),
+        return GetZeroedPressureAsync(ct);
+    }
+
+    /// <summary>
+    /// 读取清零后压力值（F40，寄存器 0x700C-0x700D）。
+    /// 寄存器值为 int32 小端定点数，Q 值从 0x503C-0x503D 读取，返回值单位为 kPa。
+    /// </summary>
+    /// <param name="ct">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 清零后的压力值（kPa）。
+    /// </returns>
+    public async Task<double> GetZeroedPressureAsync(CancellationToken ct = default)
+    {
+        int qValue = await SendForResultAsync(
+            Command.Read(0x28, PS02Registers.TemperatureCompensationAQ, 2),
+            raw => ParseF40Int32LittleEndian(raw, "压力定点 Q 值"),
             ct);
+
+        if (qValue < 0 || qValue > 30)
+        {
+            throw new DeviceException($"压力定点 Q 值无效: {qValue}，期望范围 0~30");
+        }
+
+        int pressureFixedPoint = await SendForResultAsync(
+            Command.Read(0x28, PS02Registers.ZeroedPressure, 2),
+            raw => ParseF40Int32LittleEndian(raw, "清零后压力"),
+            ct);
+
+        return pressureFixedPoint / Math.Pow(2.0, qValue);
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -351,8 +602,23 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task<string> GetSerialNumberAsync(CancellationToken ct = default)
     {
         return await SendForResultAsync(
-            Command.Read("40.20896.6"),
-            raw => ExtractAsciiString(raw, 4, 12),
+            Command.Read(0x28, PS02Registers.SerialNumber, 6),
+            raw =>
+            {
+                // 校验响应头，避免把"上一条指令的迟到应答"当成 SN 解析出一串乱码。
+                // 去掉转接板可能添加的 0x00 前缀后，正常响应为：
+                // [从站地址][0x28][字节数=0x0C][12 字节 SN]（末尾可能带 Modbus CRC）
+                var data = NormalizeModbusResponse(raw);
+                if (data == null || data.Length < 4 ||
+                    data[0] != _slaveAddress || data[1] != 0x28 || data[2] != 12)
+                {
+                    throw new DeviceException(
+                        $"序列号响应无效: 长度={data?.Length ?? 0}，原始数据={BitConverter.ToString(raw ?? Array.Empty<byte>())}");
+                }
+
+                int available = data.Length - 3;
+                return ExtractAsciiString(data, 3, Math.Min(12, available));
+            },
             ct);
     }
 
@@ -364,19 +630,50 @@ public class PS02Base : DeviceBase.DeviceBase
     /// 取消令牌
     /// </param>
     /// <returns>
-    /// 精度值（×100）
+    /// 精度值（百分比，如 0.1% 返回 0.1）
     /// </returns>
-    public async Task<ushort> GetPrecisionAsync(CancellationToken ct = default)
+    public async Task<double> GetPrecisionAsync(CancellationToken ct = default)
     {
-        return await SendForResultAsync(
-            Command.Read("40.20790.1"),
+        ushort raw = await SendForResultAsync(
+            Command.Read(0x28, PS02Registers.Precision, 1),
             raw =>
             {
-                var normalized = NormalizeF40Response(raw);
-                var registers = _codec.ExtractRegisters(normalized);
+                var normalized = NormalizeModbusResponse(raw);
+                var registers = ModbusCodec.ExtractRegisters(normalized);
                 return registers.Length > 0 ? registers[0] : (ushort)0;
             },
             ct);
+        return raw / 100.0;
+    }
+
+    /// <summary>
+    /// 设置精度（F41, 寄存器 0x5136）
+    /// </summary>
+    /// <param name="precision">
+    /// 精度值（百分比，如 0.1% 传 0.1）
+    /// </param>
+    /// <param name="ct">
+    /// 取消令牌
+    /// </param>
+    public async Task SetPrecision(double precision, CancellationToken ct = default)
+    {
+        if (double.IsNaN(precision) || precision <= 0 || precision > 100)
+        {
+            throw new ArgumentOutOfRangeException(nameof(precision), precision, "精度必须在 (0,100]% 范围内");
+        }
+
+        // 寄存器 0x5136：精度 ×100 存储（0.04% → 4、0.1% → 10、0.2% → 20）。
+        // 必须先四舍五入再取整：0.29×100 = 28.999999999999996，直接强转会静默写成 0.28%。
+        var raw = (ushort)Math.Round(precision * 100.0, MidpointRounding.AwayFromZero);
+        if (raw == 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(precision), precision, "精度过小：×100 后为 0（最小可表示 0.01%）");
+        }
+
+        var data = new byte[2];
+        data[0] = (byte)(raw >> 8);    // 高字节
+        data[1] = (byte)(raw & 0xFF);  // 低字节
+        await WriteRegistersF41Async(PS02Registers.Precision, data, ct);
     }
 
     /// <summary>
@@ -392,11 +689,11 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task<PressureType> GetPressureTypeAsync(CancellationToken ct = default)
     {
         ushort raw = await SendForResultAsync(
-            Command.Read("40.20791.1"),
+            Command.Read(0x28, PS02Registers.PressureType, 1),
             raw =>
             {
-                var normalized = NormalizeF40Response(raw);
-                var registers = _codec.ExtractRegisters(normalized);
+                var normalized = NormalizeModbusResponse(raw);
+                var registers = ModbusCodec.ExtractRegisters(normalized);
                 return registers.Length > 0 ? registers[0] : (ushort)0;
             },
             ct);
@@ -437,7 +734,7 @@ public class PS02Base : DeviceBase.DeviceBase
     {
         // 幂等读操作：由 DeviceBase.SendForResultAsync 统一处理响应无效/超时重试
         return SendForResultAsync(
-            Command.Read("40.20798.4"),
+            Command.Read(0x28, PS02Registers.MigrationRangeLower, 4),
             ParseMigrationRangeResponse,
             ct);
     }
@@ -450,7 +747,7 @@ public class PS02Base : DeviceBase.DeviceBase
     private PressureRange ParseMigrationRangeResponse(byte[] raw)
     {
         // 移除转接板添加的 0x00 前缀（CPPI 错误码）
-        var normalized = NormalizeF40Response(raw);
+        var normalized = NormalizeModbusResponse(raw);
 
         // 最小长度：地址(1) + 功能码(1) + 字节数(1) + 数据(8) = 11 字节
         if (normalized == null || normalized.Length < 11)
@@ -477,6 +774,56 @@ public class PS02Base : DeviceBase.DeviceBase
     }
 
     /// <summary>
+    /// 读取输出电压上下限（F40, 寄存器 0x51B0-0x51B3）。
+    /// 下限和上限均为 float32 小端浮点数，单位 V。
+    /// </summary>
+    /// <param name="ct">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 输出电压范围。
+    /// </returns>
+    public async Task<OutputVoltageRange> GetOutputVoltageRangeAsync(CancellationToken ct = default)
+    {
+        return await SendForResultAsync(
+            Command.Read(0x28, PS02Registers.OutputVoltageLower, 4),
+            raw =>
+            {
+                var normalized = NormalizeModbusResponse(raw);
+                if (normalized == null || normalized.Length < 11)
+                {
+                    throw new DeviceException(
+                        $"输出电压范围 F40 响应无效: 长度={normalized?.Length ?? 0}，期望至少 11 字节");
+                }
+
+                if (normalized[0] != _slaveAddress)
+                {
+                    throw new DeviceException(
+                        $"输出电压范围响应从站地址错误: 0x{normalized[0]:X2}，期望 0x{_slaveAddress:X2}");
+                }
+
+                if (normalized[1] != 0x28)
+                {
+                    throw new DeviceException(
+                        $"输出电压范围响应功能码错误: 0x{normalized[1]:X2}，期望 0x28");
+                }
+
+                if (normalized[2] < 8)
+                {
+                    throw new DeviceException(
+                        $"输出电压范围响应数据长度不足: {normalized[2]} 字节，期望至少 8 字节");
+                }
+
+                return new OutputVoltageRange
+                {
+                    Lower = (float)ParseFloat32LittleEndian(normalized, 3),
+                    Upper = (float)ParseFloat32LittleEndian(normalized, 7)
+                };
+            },
+            ct);
+    }
+
+    /// <summary>
     /// 读取固件版本（F40, 寄存器 0x8010, 多个寄存器）
     /// 返回 ASCII 字符串，如 "A20A V00.00.00.01"
     /// </summary>
@@ -489,7 +836,7 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task<string> GetFirmwareVersionAsync(CancellationToken ct = default)
     {
         return await SendForResultAsync(
-            Command.Read("40.32784.9"),
+            Command.Read(0x28, PS02Registers.FirmwareVersion, 9),
             raw => ExtractAsciiString(raw, 4, 18),
             ct);
     }
@@ -507,7 +854,7 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task<string> GetHardwareVersionAsync(CancellationToken ct = default)
     {
         return await SendForResultAsync(
-            Command.Read("40.32794.5"),
+            Command.Read(0x28, PS02Registers.HardwareVersion, 5),
             raw => ExtractAsciiString(raw, 4, 10),
             ct);
     }
@@ -524,11 +871,11 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task<ushort> GetModuleTypeAsync(CancellationToken ct = default)
     {
         return await SendForResultAsync(
-            Command.Read("40.32800.1"),
+            Command.Read(0x28, PS02Registers.ModuleType, 1),
             raw =>
             {
-                var normalized = NormalizeF40Response(raw);
-                var registers = _codec.ExtractRegisters(normalized);
+                var normalized = NormalizeModbusResponse(raw);
+                var registers = ModbusCodec.ExtractRegisters(normalized);
                 return registers.Length > 0 ? registers[0] : (ushort)0;
             },
             ct);
@@ -586,6 +933,118 @@ public class PS02Base : DeviceBase.DeviceBase
         await WriteRegistersF41Async(PS02Registers.MigrationRangeLower, data, ct);
     }
 
+    /// <summary>
+    /// 读取清零值（F40, 寄存器 0x512E，float32 小端，单位 kPa）。
+    /// 清零值用于绝压迁移密封表压时的去皮偏移：输出 = 原始值 − 清零值。
+    /// </summary>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>清零值（kPa）；未写入时为 NaN。</returns>
+    public async Task<double> GetZeroValueAsync(CancellationToken ct = default)
+    {
+        return await SendForResultAsync(
+            Command.Read(0x28, PS02Registers.ZeroValue, 2),
+            raw =>
+            {
+                var normalized = NormalizeModbusResponse(raw);
+                if (normalized == null || normalized.Length < 7)
+                {
+                    throw new DeviceException(
+                        $"清零值 F40 响应无效: 长度={normalized?.Length ?? 0}，期望至少 7 字节");
+                }
+
+                if (normalized[0] != _slaveAddress || normalized[1] != 0x28 || normalized[2] < 4)
+                {
+                    throw new DeviceException($"清零值响应帧头异常: {BitConverter.ToString(normalized)}");
+                }
+
+                return ParseFloat32LittleEndian(normalized, 3);
+            },
+            ct);
+    }
+
+    /// <summary>
+    /// 读取标定量程（F40, 寄存器 0x513A，float32 小端 ×2，单位 kPa）。
+    /// 标定量程是芯片规格量程，与下发订单的「迁移量程」不同，出厂检验只做核验不做比对基准。
+    /// </summary>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>标定量程下限/上限（kPa）。</returns>
+    public async Task<PressureRange> GetCalibrationRangeAsync(CancellationToken ct = default)
+    {
+        return await SendForResultAsync(
+            Command.Read(0x28, PS02Registers.CalibrationRangeLower, 4),
+            raw =>
+            {
+                var normalized = NormalizeModbusResponse(raw);
+                if (normalized == null || normalized.Length < 11)
+                {
+                    throw new DeviceException(
+                        $"标定量程 F40 响应无效: 长度={normalized?.Length ?? 0}，期望至少 11 字节");
+                }
+
+                if (normalized[0] != _slaveAddress || normalized[1] != 0x28 || normalized[2] < 8)
+                {
+                    throw new DeviceException($"标定量程响应帧头异常: {BitConverter.ToString(normalized)}");
+                }
+
+                return new PressureRange
+                {
+                    Lower = ParseFloat32LittleEndian(normalized, 3),
+                    Upper = ParseFloat32LittleEndian(normalized, 7)
+                };
+            },
+            ct);
+    }
+
+    /// <summary>
+    /// 写入清零值（F41, 寄存器 0x512E，float32 小端，单位 kPa）。
+    /// </summary>
+    /// <param name="value">清零值（kPa）。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>写入任务。</returns>
+    public async Task SetZeroValueAsync(double value, CancellationToken ct = default)
+    {
+        if (double.IsNaN(value) || double.IsInfinity(value))
+        {
+            throw new ArgumentOutOfRangeException(nameof(value), "清零值必须是有限数值");
+        }
+
+        var data = new byte[4];
+        WriteFloat32LittleEndian(data, 0, (float)value);
+        await WriteRegistersF41Async(PS02Registers.ZeroValue, data, ct);
+    }
+
+    /// <summary>
+    /// 写入输出电压上下限（F41, 寄存器 0x51B0-0x51B3）。
+    /// 下限和上限均为 float32 小端浮点数，单位 V。
+    /// 0x51B4 和 0x51B5 的 DAC 上下限由设备自动生成。
+    /// </summary>
+    /// <param name="lower">
+    /// 输出电压下限，单位 V。
+    /// </param>
+    /// <param name="upper">
+    /// 输出电压上限，单位 V。
+    /// </param>
+    /// <param name="ct">
+    /// 取消令牌。
+    /// </param>
+    public async Task SetOutputVoltageRangeAsync(float lower, float upper, CancellationToken ct = default)
+    {
+        if (float.IsNaN(lower) || float.IsInfinity(lower))
+            throw new ArgumentOutOfRangeException(nameof(lower), "输出电压下限必须是有限数值");
+
+        if (float.IsNaN(upper) || float.IsInfinity(upper))
+            throw new ArgumentOutOfRangeException(nameof(upper), "输出电压上限必须是有限数值");
+
+        if (lower >= upper)
+            throw new ArgumentException("输出电压下限必须小于上限", nameof(lower));
+
+        var data = new byte[8];
+        WriteFloat32LittleEndian(data, 0, lower);
+        WriteFloat32LittleEndian(data, 4, upper);
+
+        await WriteRegistersF41Async(PS02Registers.OutputVoltageLower, data, ct);
+    }
+
     // ═══════════════════════════════════════════════════════════
     // 序列号写入
     // ═══════════════════════════════════════════════════════════
@@ -609,6 +1068,127 @@ public class PS02Base : DeviceBase.DeviceBase
 
         byte[] data = Encoding.ASCII.GetBytes(serialNumber);
         await WriteRegistersF41Async(PS02Registers.SerialNumber, data, ct);
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // MODEL 型号 / 工厂 SN（ASCII 定长字符串）
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// MODEL 型号占用的寄存器数量（32 个 = 64 字节）。
+    /// 定义已归入 <see cref="PS02Registers.ModelRegisterCount"/>，此处仅保留兼容别名。
+    /// </summary>
+    public const int ModelRegisterCount = PS02Registers.ModelRegisterCount;
+
+    /// <summary>
+    /// 工厂 SN 占用的寄存器数量（7 个 = 14 字节）。
+    /// 定义已归入 <see cref="PS02Registers.FactorySerialNumberRegisterCount"/>，此处仅保留兼容别名。
+    /// </summary>
+    public const int FactorySerialNumberRegisterCount = PS02Registers.FactorySerialNumberRegisterCount;
+
+    /// <summary>
+    /// 读取 MODEL 型号（F40, 寄存器 0x5094, 32 个寄存器 = 64 字节 ASCII）。
+    /// </summary>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>型号字符串（遇 0x00 截止）。</returns>
+    public Task<string> GetModelStringAsync(CancellationToken ct = default)
+    {
+        return ReadFixedAsciiAsync(PS02Registers.ModelString, PS02Registers.ModelRegisterCount, "MODEL型号", ct);
+    }
+
+    /// <summary>
+    /// 写入 MODEL 型号（F41, 寄存器 0x5094，ASCII 后补 0x00 至 64 字节）。
+    /// </summary>
+    /// <param name="model">型号字符串（最长 64 个字符）。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>写入任务。</returns>
+    public Task SetModelStringAsync(string model, CancellationToken ct = default)
+    {
+        return WriteFixedAsciiAsync(PS02Registers.ModelString, PS02Registers.ModelRegisterCount, model, "MODEL型号", ct);
+    }
+
+    /// <summary>
+    /// 读取工厂 SN（F40, 寄存器 0x51A8, 7 个寄存器 = 14 字节 ASCII）。
+    /// </summary>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>工厂 SN 字符串（遇 0x00 截止）。</returns>
+    public Task<string> GetFactorySerialNumberAsync(CancellationToken ct = default)
+    {
+        return ReadFixedAsciiAsync(PS02Registers.FactorySerialNumber, PS02Registers.FactorySerialNumberRegisterCount, "工厂SN号", ct);
+    }
+
+    /// <summary>
+    /// 写入工厂 SN（F41, 寄存器 0x51A8，ASCII 后补 0x00 至 14 字节）。
+    /// </summary>
+    /// <param name="factorySerialNumber">工厂 SN 字符串（最长 14 个字符）。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>写入任务。</returns>
+    public Task SetFactorySerialNumberAsync(string factorySerialNumber, CancellationToken ct = default)
+    {
+        return WriteFixedAsciiAsync(
+            PS02Registers.FactorySerialNumber, PS02Registers.FactorySerialNumberRegisterCount, factorySerialNumber, "工厂SN号", ct);
+    }
+
+    /// <summary>
+    /// 读取定长 ASCII 寄存器块（F40）。
+    /// </summary>
+    /// <param name="address">起始寄存器地址。</param>
+    /// <param name="registerCount">寄存器数量。</param>
+    /// <param name="fieldName">字段名（用于异常信息）。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>ASCII 字符串。</returns>
+    private async Task<string> ReadFixedAsciiAsync(
+        ushort address, int registerCount, string fieldName, CancellationToken ct)
+    {
+        int byteCount = registerCount * 2;
+        return await SendForResultAsync(
+            Command.Read(0x28, address, (ushort)registerCount),
+            raw =>
+            {
+                // 校验响应头，避免把上一条指令的迟到应答当成本字段解析
+                var data = NormalizeModbusResponse(raw);
+                if (data == null || data.Length < 4 ||
+                    data[0] != _slaveAddress || data[1] != 0x28 || data[2] != byteCount)
+                {
+                    throw new DeviceException(
+                        $"{fieldName}响应无效: 长度={data?.Length ?? 0}，原始数据={BitConverter.ToString(raw ?? Array.Empty<byte>())}");
+                }
+
+                int available = Math.Min(byteCount, data.Length - 3);
+                return ExtractAsciiString(data, 3, available);
+            },
+            ct);
+    }
+
+    /// <summary>
+    /// 写入定长 ASCII 寄存器块（F41），不足部分补 0x00。
+    /// </summary>
+    /// <param name="address">起始寄存器地址。</param>
+    /// <param name="registerCount">寄存器数量。</param>
+    /// <param name="value">待写入字符串。</param>
+    /// <param name="fieldName">字段名（用于异常信息）。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <returns>写入任务。</returns>
+    private async Task WriteFixedAsciiAsync(
+        ushort address, int registerCount, string value, string fieldName, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new ArgumentException($"{fieldName}不能为空", nameof(value));
+        }
+
+        int byteCount = registerCount * 2;
+        byte[] ascii = Encoding.ASCII.GetBytes(value.Trim());
+        if (ascii.Length > byteCount)
+        {
+            throw new ArgumentException(
+                $"{fieldName}超长：{ascii.Length} 字节，上限 {byteCount} 字节", nameof(value));
+        }
+
+        // new byte[] 本身已全 0，无需 Array.Fill（netstandard2.0 无此 API）
+        var data = new byte[byteCount];
+        Array.Copy(ascii, data, ascii.Length);
+        await WriteRegistersF41Async(address, data, ct);
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -761,13 +1341,13 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task<DeviceInterfaceType> ScanDeviceAsync(byte scanType = 0x00, CancellationToken ct = default)
     {
         // 构建 CPPI V3 帧：功能码 0x0300，数据 [scanType]
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0300, new byte[] { scanType });
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0300, new byte[] { scanType });
         CommunicationLogger.LogRaw(Name, $">>> 转接板指令: 扫描从设备 (类型:{scanType})", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
 
         // 使用帧策略解析 CPPI V3 帧
-        if (!_converterFrameStrategy.TryParseRawFrame(response, out _, out byte[] frameData))
+        if (!_cppiV3FrameStrategy.TryParseRawFrame(response, out _, out byte[] frameData))
         {
             throw new DeviceException($"转接板响应帧解析失败，数据: {BitConverter.ToString(response)}");
         }
@@ -814,7 +1394,7 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task<string> GetConverterFirmwareVersionAsync(CancellationToken ct = default)
     {
         // 构建 CPPI V3 帧：功能码 0x0106，无数据
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0106);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0106);
         CommunicationLogger.LogRaw(Name, ">>> 转接板指令: 读取固件版本", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -837,7 +1417,7 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task<string> GetConverterHardwareVersionAsync(CancellationToken ct = default)
     {
         // 构建 CPPI V3 帧：功能码 0x0108，无数据
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0108);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0108);
         CommunicationLogger.LogRaw(Name, ">>> 转接板指令: 读取硬件版本", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -863,7 +1443,7 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task SetOutputProjectAsync(OutputProject project, MeasurementDeviceCategory deviceCategory, CancellationToken ct = default)
     {
         // 构建 CPPI V3 帧：功能码 0x0210，数据 [项目代号, 测量设备类别]
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0210, new byte[] { (byte)project, (byte)deviceCategory });
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0210, new byte[] { (byte)project, (byte)deviceCategory });
         CommunicationLogger.LogRaw(Name, $">>> 转接板指令: 设定输出项目 ({project}, {deviceCategory})", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -897,7 +1477,7 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task<byte> ReadConverterParameterAsync(byte parameterIndex, CancellationToken ct = default)
     {
         // 构建 CPPI V3 帧：功能码 0x0301，无数据
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0301);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0301);
         CommunicationLogger.LogRaw(Name, $">>> 转接板指令: 读取参数 #{parameterIndex}", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -920,13 +1500,13 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task<DeviceInterfaceType> GetScanResultAsync(CancellationToken ct = default)
     {
         // 构建 CPPI V3 帧：功能码 0x0301，无数据
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0301);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0301);
         CommunicationLogger.LogRaw(Name, ">>> 转接板指令: 获取扫描结果", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
 
         // 使用帧策略解析 CPPI V3 帧
-        if (!_converterFrameStrategy.TryParseRawFrame(response, out _, out byte[] frameData))
+        if (!_cppiV3FrameStrategy.TryParseRawFrame(response, out _, out byte[] frameData))
         {
             throw new DeviceException($"转接板响应帧解析失败，数据: {BitConverter.ToString(response)}");
         }
@@ -964,19 +1544,44 @@ public class PS02Base : DeviceBase.DeviceBase
     /// <param name="ct">
     /// 取消令牌
     /// </param>
+    /// <param name="responseTimeoutMs">
+    /// 响应超时（毫秒）
+    /// </param>
+    /// <param name="acceptModbusResponse">
+    /// 可选的 Modbus 应答过滤器：返回 false 表示该帧是「上一拍的迟到应答」，接收层丢弃后继续等待。
+    /// </param>
     /// <returns>
     /// Modbus RTU 响应（不含 CPPI 错误码）
     /// </returns>
-    private async Task<byte[]> SendModbusForwardAsync(byte[] modbusFrame, CancellationToken ct)
+    private async Task<byte[]> SendModbusForwardAsync(byte[] modbusFrame, CancellationToken ct,
+        int responseTimeoutMs = ForwardResponseTimeoutMs, Func<byte[], bool> acceptModbusResponse = null)
     {
+        EnsureCpplV3("转接板 Modbus 转发");
+
         // 使用 _cppiV3FrameStrategy（端口38，功能码0x0400）构建 CPPI V3 帧
         var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0400, modbusFrame);
         CommunicationLogger.LogRaw(Name, ">>> 转接板 Modbus 转发", frame);
 
-        var response = await SendRawFrameAsync(frame, ct);
+        // 帧级过滤：转接板的转发应答常「迟到一拍」，不属于本次请求的完整帧直接丢弃后继续等，
+        // 只有「转接板明确错误码」/「空应答（仅错误码，无 Modbus 数据）」或「Modbus 响应符合期望」的帧
+        // 才算本次应答，其余丢弃继续等。
+        Func<byte[], bool> acceptFrame = null;
+        if (acceptModbusResponse is not null)
+        {
+            acceptFrame = raw =>
+            {
+                if (!_cppiV3FrameStrategy.TryParseRawFrame(raw, out _, out byte[] data)) return false;
+                if (data.Length < 1) return false;
+                if (data[0] != 0) return true;  // 转接板明确错误码：交给上层抛出，不能静默丢弃
+                if (data.Length == 1) return true; // 空应答（仅 0x00）：转接板没拿到模块数据，立刻重试最快
+                return acceptModbusResponse(data.AsSpan(1).ToArray());
+            };
+        }
+
+        var response = await SendRawFrameAsync(frame, ct, responseTimeoutMs, acceptFrame);
 
         // 使用帧策略解析 CPPI V3 响应
-        if (!_converterFrameStrategy.TryParseRawFrame(response, out _, out byte[] frameData))
+        if (!_cppiV3FrameStrategy.TryParseRawFrame(response, out _, out byte[] frameData))
         {
             throw new DeviceException($"转接板响应帧解析失败，数据: {BitConverter.ToString(response)}");
         }
@@ -994,7 +1599,19 @@ public class PS02Base : DeviceBase.DeviceBase
             var errorName = Enum.IsDefined(typeof(ConverterErrorCode), errorCode)
                 ? ((ConverterErrorCode)errorCode).ToString()
                 : $"未知错误({errorCode})";
-            throw new DeviceProtocolException($"转接板返回错误: {errorName}");
+
+            // 未定义错误码（>107）多为「模块无应答时转接板把残留/错位的旧报文回传」，
+            // 首字节被误当作错误码（例如 AD 请求里的寄存器地址高字节 0x70 = 112）。
+            // 把原始响应打出来，便于区分「真实固件错误码」与「残帧错位」。
+            if (!Enum.IsDefined(typeof(ConverterErrorCode), errorCode))
+            {
+                var raw = BitConverter.ToString(response);
+                CommunicationLogger.LogError(Name, $"Modbus 转发返回未定义错误码 {errorCode}，原始响应={raw}");
+                throw new DeviceException(
+                    $"转接板返回错误: {errorName}；原始响应={raw}（未定义错误码通常是模块无应答/应答错位导致的残帧，可重试）");
+            }
+
+            throw new DeviceException($"转接板返回错误: {errorName}");
         }
 
         // 提取 Modbus 响应（跳过 CPPI 错误码）
@@ -1006,7 +1623,222 @@ public class PS02Base : DeviceBase.DeviceBase
             return modbusResponse;
         }
 
+        // 只有错误码、没有 Modbus 数据：现场很常见于「首次转发抓不到模块应答」
+        // （调试工具实测：第一次发 01 28 70 00 00 20 7A D4 只回 00，重发一次即回完整 70 字节数据）。
+        // 调用方明确要数据时，直接抛「可重试」的异常，让上层立即重发，不必白等满超时。
+        if (acceptModbusResponse is not null)
+        {
+            throw new DeviceException("转接板返回空应答（仅错误码 0x00，无 Modbus 数据），模块首次未应答，可立即重试");
+        }
+
         return Array.Empty<byte>();
+    }
+
+    /// <summary>
+    /// 带重试地通过转接板转发 Modbus RTU 指令。
+    ///
+    /// 现场特性（新旧平台日志均可见）：
+    /// 1）转接板的转发应答经常「迟到一拍」，即本次读到的是上一条指令的应答 → 用 <paramref name="acceptResponse"/> 做帧级过滤；
+    /// 2）下游模块不在 485 通道（扫描结果=NotConnected）时转接板**根本不回帧** → 超时后先做通道自检/恢复，
+    ///    而不是盲目重发；重试之间**不再清空接收缓冲**（清空会把属于自己的迟到应答一起丢掉，越重试越落后）。
+    /// </summary>
+    /// <param name="modbusFrame">完整的 Modbus RTU 报文（含 CRC16）。</param>
+    /// <param name="operation">操作名（日志用）。</param>
+    /// <param name="ct">取消令牌。</param>
+    /// <param name="responseTimeoutMs">响应超时（毫秒）。</param>
+    /// <param name="maxAttempts">最大尝试次数。</param>
+    /// <param name="acceptResponse">
+    /// 可选的 Modbus 响应过滤器（参数为去掉转接板错误码后的 Modbus 应答）：
+    /// 返回 false 表示这是「上一拍的迟到应答」，接收层会丢弃该帧并继续等待真正属于自己的应答。
+    /// </param>
+    /// <param name="validateResponse">
+    /// 可选的最终校验器：拿到被接受的应答后再校验一次，不符则抛出 <see cref="DeviceException"/>（会触发重试）。
+    /// </param>
+    /// <param name="ensureRs485Channel">
+    /// true=发送前先确认下游模块挂在 485 通道上（不在通道上时先做扫描恢复窗口）。
+    /// 仅用于「必须有 Modbus 应答」的读写指令；OWI 开关这类单向指令不要开启，否则会在模块处于
+    /// OWI 模式时白等一轮扫描窗口。
+    /// </param>
+    /// <returns>Modbus 响应（不含 CPPI 错误码）。</returns>
+    private async Task<byte[]> SendModbusForwardWithRetryAsync(
+        byte[] modbusFrame,
+        string operation,
+        CancellationToken ct,
+        int responseTimeoutMs = ForwardResponseTimeoutMs,
+        int maxAttempts = 3,
+        Func<byte[], bool> acceptResponse = null,
+        Action<byte[]> validateResponse = null,
+        bool ensureRs485Channel = false)
+    {
+        EnsureCpplV3(operation);
+
+        // 转发前先确认通道：现场日志显示「扫描结果=NotConnected」时 0x0400 转发一个字节都收不到，
+        // 此时盲目发送只能白等到超时；先跑一轮扫描恢复窗口，能恢复就直接发。
+        if (ensureRs485Channel && !await EnsureForwardChannelReadyAsync(ct))
+        {
+            var state = await TryGetScanStateSafeAsync(ct);
+            throw new DeviceException(
+                $"{operation} 失败：转接板未扫描到下游模块（扫描结果={state?.ToString() ?? "未知"}，" +
+                $"{(state is null ? "-" : ((byte)state).ToString())}），0x0400 转发不会被应答。" +
+                "请检查模块供电/接线，先断电上电重扫；扫描到设备后再读 AD。");
+        }
+
+        DeviceException lastError = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            try
+            {
+                var response = await SendModbusForwardAsync(modbusFrame, ct, responseTimeoutMs, acceptResponse);
+                validateResponse?.Invoke(response);
+                return response;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (DeviceException ex) when (attempt < maxAttempts)
+            {
+                lastError = ex;
+                CommunicationLogger.LogInfo(Name,
+                    $"{operation} 第 {attempt}/{maxAttempts} 次失败，重试: {ex.Message}");
+
+                if (IsResponseTimeout(ex))
+                {
+                    // 一个字节都没回：先确认下游模块是否还在转接板的扫描结果里（NotConnected 时转发不会被应答）
+                    await TryRecoverForwardChannelAsync(ct);
+                }
+
+                await Task.Delay(ForwardRetryDelayMs, ct);
+            }
+            catch (DeviceException ex)
+            {
+                lastError = ex;
+            }
+        }
+
+        // 超时收尾：把「转接板无应答」与「下游模块没被扫描到」区分开，避免只报一句误导性的超时
+        if (lastError is not null && IsResponseTimeout(lastError))
+        {
+            var state = await TryGetScanStateSafeAsync(ct);
+            if (state is null || state == DeviceInterfaceType.NotConnected)
+            {
+                // 保留「响应超时」字样：上层（如 OWI 开关指令）依赖该关键字区分「未确认」与「明确错误」
+                throw new DeviceException(
+                    $"{operation} 失败：转接板响应超时，且扫描结果为 {state?.ToString() ?? "未知"}（未扫描到下游模块），" +
+                    "此时 0x0400 转发不会被应答。请检查模块供电/接线，或断电上电后重扫。");
+            }
+        }
+
+        throw lastError ?? new DeviceException($"{operation} 失败");
+    }
+
+    /// <summary>
+    /// 读取扫描结果（失败不抛异常，仅用于诊断/恢复）。
+    /// </summary>
+    private async Task<DeviceInterfaceType?> TryGetScanStateSafeAsync(CancellationToken ct)
+    {
+        try
+        {
+            return await GetScanResultAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            CommunicationLogger.LogInfo(Name, $"读取扫描结果失败（诊断用，忽略）：{ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 转发前确认下游模块已被转接板扫描到：先快速查一次扫描结果，未扫到才进入扫描恢复窗口。
+    ///
+    /// 判定口径是「扫描结果 ≠ NotConnected」而不是「= Rs485」：
+    /// 扫描结果表示下游接口类型（1=OWI电流型 / 2=OWI电压型 / 3=Rs485 / 0=未连接），
+    /// 电流型、电压型模块同样是 1/2，用「= Rs485」会把它们误判成不可用。
+    /// </summary>
+    /// <param name="ct">取消令牌。</param>
+    /// <param name="maxWaitMs">恢复窗口（毫秒）。</param>
+    /// <returns>true=已扫描到下游设备。</returns>
+    private async Task<bool> EnsureForwardChannelReadyAsync(CancellationToken ct, int maxWaitMs = ForwardChannelWaitMs)
+    {
+        var state = await TryGetScanStateSafeAsync(ct);
+        if (IsForwardChannelReady(state))
+        {
+            return true;
+        }
+
+        CommunicationLogger.LogInfo(Name,
+            $"转发前通道检查：扫描结果={state?.ToString() ?? "未知"}，进入 {maxWaitMs} ms 扫描恢复窗口");
+        if (!await TryRecoverForwardChannelAsync(ct, maxWaitMs))
+        {
+            return false;
+        }
+
+        // 刚扫回设备时模块可能还在切换接口，静默片刻再发转发，避免第一条又被吞掉
+        await Task.Delay(300, ct);
+        return true;
+    }
+
+    /// <summary>
+    /// 扫描结果是否表示「下游设备可用」（任何接口类型都算，只有 NotConnected/未知 不可用）。
+    /// </summary>
+    private static bool IsForwardChannelReady(DeviceInterfaceType? state)
+    {
+        return state is not null && state != DeviceInterfaceType.NotConnected;
+    }
+
+    /// <summary>
+    /// 0x0400 转发拿不到应答时的通道自检/恢复。
+    ///
+    /// 现场实测：转发超时几乎都发生在「扫描结果 = NotConnected」时——下游模块没挂到转接板上，
+    /// 转接板没有数据可回，因此一个字节都不会回。老平台程序的做法是持续轮询扫描，
+    /// 等扫回设备后再继续；这里等价实现：窗口内重发扫描并轮询结果。
+    /// </summary>
+    /// <param name="ct">取消令牌。</param>
+    /// <param name="maxWaitMs">等待窗口（毫秒）。</param>
+    /// <returns>true=已扫描到下游设备。</returns>
+    private async Task<bool> TryRecoverForwardChannelAsync(CancellationToken ct, int maxWaitMs = ForwardChannelWaitMs)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(maxWaitMs);
+        try
+        {
+            var lastScanSentMs = -1000L;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (DateTime.UtcNow < deadline)
+            {
+                // 每 1 s 重新下发一次扫描（实测：只查结果不会自己恢复，必须反复重发 0x0300）
+                if (sw.ElapsedMilliseconds - lastScanSentMs >= 1000)
+                {
+                    await ScanDeviceAsync(0x00, ct);
+                    lastScanSentMs = sw.ElapsedMilliseconds;
+                }
+
+                await Task.Delay(200, ct);
+
+                var state = await GetScanResultAsync(ct);
+                CommunicationLogger.LogInfo(Name, $"转发通道自检：扫描结果={state}（{(byte)state}）");
+                if (IsForwardChannelReady(state))
+                {
+                    CommunicationLogger.LogInfo(Name, $"转发通道已恢复：扫描结果={state}");
+                    return true;
+                }
+            }
+
+            CommunicationLogger.LogInfo(Name, $"{maxWaitMs} ms 内仍未扫描到下游设备");
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            CommunicationLogger.LogInfo(Name, $"转发通道自检失败（忽略，继续重试）：{ex.Message}");
+            return false;
+        }
     }
 
     /// <summary>
@@ -1020,7 +1852,7 @@ public class PS02Base : DeviceBase.DeviceBase
     /// 取消令牌
     /// </param>
     /// <returns>
-    /// true: 指令执行成功，false: 指令执行失败
+    /// true: 指令已下发（含"已下发但未收到确认"），false: 转接板明确返回错误
     /// </returns>
     public async Task<bool> EnableOwiViaConverterAsync(byte slaveAddress = 1, CancellationToken ct = default)
     {
@@ -1030,20 +1862,38 @@ public class PS02Base : DeviceBase.DeviceBase
 
         try
         {
-            await SendModbusForwardAsync(modbusFrame, ct);
-            CommunicationLogger.LogInfo(Name, "OWI 通信模式已启用");
+            // OWI 切换属"开关"性质指令：只发一次，不做多次重试（否则超时会成倍放大等待）
+            await SendModbusForwardWithRetryAsync(modbusFrame, "启用 OWI 通信模式", ct, OwiSwitchTimeoutMs, maxAttempts: 1);
+            CommunicationLogger.LogInfo(Name, "OWI 通信模式已启用（已收到转接板确认）");
             // 等待设备完成模式切换
             await Task.Delay(200, ct);
+
+            // 清掉本条 F41 写指令可能迟到的应答（01-29-80-00-00-01-84-0C），
+            // 否则会被紧接着的第一条 F40 读指令当成响应，导致「响应长度不足 / 帧头不符」。
+            await DrainReceiveBufferAsync(ct);
             return true;
         }
         catch (OperationCanceledException)
         {
-            CommunicationLogger.LogError(Name, "启用 OWI 通信模式超时或被取消");
-            return false;
+            throw;
+        }
+        catch (DeviceException ex) when (IsResponseTimeout(ex))
+        {
+            // 关键修复：模块切到 OWI 的瞬间转接板经常不回帧（现场日志中模块一旦离开 485 通道，
+            // 所有 0x0400 转发都拿不到回帧）。这是"开关指令已下发但无确认"，不能据此判失败并中止自检——
+            // 是否真的切换成功，由随后的 F40 读 AD 来验证。
+            CommunicationLogger.LogInfo(
+                Name,
+                $"OWI 使能指令已下发，{OwiSwitchTimeoutMs} ms 内未收到转接板确认（{ex.Message}），按已下发处理，由后续读 AD 验证");
+            await Task.Delay(200, ct);
+            await DrainReceiveBufferAsync(ct);
+            return true;
         }
         catch (DeviceException ex)
         {
-            CommunicationLogger.LogError(Name, "启用 OWI 通信模式失败", ex);
+            CommunicationLogger.LogError(
+                Name,
+                $"启用 OWI 通信模式失败：转接板返回明确错误（{ex.Message}）");
             return false;
         }
     }
@@ -1069,7 +1919,7 @@ public class PS02Base : DeviceBase.DeviceBase
 
         try
         {
-            await SendModbusForwardAsync(modbusFrame, ct);
+            await SendModbusForwardWithRetryAsync(modbusFrame, "禁用 OWI 通信模式", ct, OwiSwitchTimeoutMs, maxAttempts: 1);
             CommunicationLogger.LogInfo(Name, "OWI 通信模式已禁用");
             // 等待设备完成模式切换
             await Task.Delay(200, ct);
@@ -1077,42 +1927,98 @@ public class PS02Base : DeviceBase.DeviceBase
         }
         catch (OperationCanceledException)
         {
-            CommunicationLogger.LogError(Name, "禁用 OWI 通信模式超时或被取消");
-            return false;
+            throw;
+        }
+        catch (DeviceException ex) when (IsResponseTimeout(ex))
+        {
+            // 同启用：开关指令"已下发但未确认"不判失败（否则会把自检流程直接打断）
+            CommunicationLogger.LogInfo(
+                Name,
+                $"OWI 禁用指令已下发，{OwiSwitchTimeoutMs} ms 内未收到转接板确认（{ex.Message}），按已下发处理");
+            await Task.Delay(200, ct);
+            return true;
         }
         catch (DeviceException ex)
         {
-            CommunicationLogger.LogError(Name, "禁用 OWI 通信模式失败", ex);
+            CommunicationLogger.LogError(
+                Name,
+                $"禁用 OWI 通信模式失败：转接板返回明确错误（{ex.Message}）");
             return false;
         }
     }
 
     /// <summary>
+    /// 判断是否属于「等不到转接板应答」的超时（区别于设备返回明确错误码）。
+    /// </summary>
+    /// <param name="ex">异常。</param>
+    /// <returns>true=应答超时。</returns>
+    private static bool IsResponseTimeout(DeviceException ex)
+    {
+        return ex.Message.IndexOf("响应超时", StringComparison.Ordinal) >= 0
+            || ex.Message.IndexOf("未收到转接板响应", StringComparison.Ordinal) >= 0;
+    }
+
+    /// <summary>
     /// 发送原始 CPPI V3 帧并接收响应
     /// </summary>
-    private async Task<byte[]> SendRawFrameAsync(byte[] frame, CancellationToken ct)
+    private async Task<byte[]> SendRawFrameAsync(byte[] frame, CancellationToken ct,
+        int responseTimeoutMs = ConverterResponseTimeoutMs,
+        Func<byte[], bool> acceptFrame = null)
     {
+        EnsureCpplV3("转接板原始指令");
+
         // 通过链路层的原始帧通道收发：本设备只负责"帧长什么样"，
         // 读循环、超时、累积、串行化都归 L2 —— 不再越级碰 IPhysicalTransport。
         var channel = RawChannel;
 
         var options = new RawFrameOptions
         {
-            FirstByteTimeoutMs = ConverterResponseTimeoutMs,
+            FirstByteTimeoutMs = responseTimeoutMs,
             IdleTimeoutMs = ConverterIdleTimeoutMs,
             PollIntervalMs = 5,
             TryParse = accumulated =>
-                _converterFrameStrategy.TryParseRawFrame(accumulated, out int frameLen, out _)
+                _cppiV3FrameStrategy.TryParseRawFrame(accumulated, out int frameLen, out _)
                     ? frameLen
-                    : -1
+                    : -1,
+            AcceptFrame = acceptFrame
         };
 
-        var response = await channel.ExchangeRawAsync(frame, options, ct);
+        byte[] response;
+        try
+        {
+            response = await channel.ExchangeRawAsync(frame, options, ct).ConfigureAwait(false);
+        }
+        catch (FrameTimeoutException ex)
+        {
+            // 统一成 DeviceException，便于上层用「响应超时」关键字区分超时与明确错误码
+            throw new DeviceException("转接板响应超时", ex);
+        }
 
         // 记录接收日志
         CommunicationLogger.LogRaw(Name, "<<< 转接板响应", response);
 
         return response;
+    }
+
+    /// <summary>
+    /// 丢弃接收缓冲区中的残留字节（含上一条指令的迟到应答）。
+    /// 用于命令失败后重试前，避免脏数据被下一条命令当成响应。
+    /// </summary>
+    /// <param name="ct">取消令牌。</param>
+    public async Task DrainReceiveBufferAsync(CancellationToken ct = default)
+    {
+        var channel = RawFrameChannel;
+        if (channel is not null)
+        {
+            await channel.ClearReceiveBufferAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
+        var transport = Pipeline.Transport;
+        if (transport != null && transport.IsOpen)
+        {
+            await transport.ClearReceiveBufferAsync(ct).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -1136,7 +2042,7 @@ public class PS02Base : DeviceBase.DeviceBase
     private byte[] ParseConverterResponse(byte[] response, int expectedDataLength)
     {
         // 使用帧策略解析 CPPI V3 帧（原始模式，不剥离 Modbus CRC）
-        if (!_converterFrameStrategy.TryParseRawFrame(response, out int frameLen, out byte[] frameData))
+        if (!_cppiV3FrameStrategy.TryParseRawFrame(response, out int frameLen, out byte[] frameData))
         {
             throw new DeviceException($"转接板响应帧解析失败，数据: {BitConverter.ToString(response)}");
         }
@@ -1197,7 +2103,7 @@ public class PS02Base : DeviceBase.DeviceBase
     /// </returns>
     public async Task<string> GetConverterModelAsync(CancellationToken ct = default)
     {
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0102);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0102);
         CommunicationLogger.LogRaw(Name, ">>> 转接板指令: 读取设备型号", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -1207,50 +2113,95 @@ public class PS02Base : DeviceBase.DeviceBase
     }
 
     /// <summary>
-    /// 读取转接板设备编号（功能码 0x0104）
-    /// 返回 ASCII 字符串，最大 16 字节
+    /// 读取转接板序列号（功能码 0x0104）
+    /// 返回以 NUL 结尾的 ASCII 字符串，最大 16 字节
     /// </summary>
     /// <param name="ct">
     /// 取消令牌
     /// </param>
     /// <returns>
-    /// 设备编号字符串
+    /// 转接板序列号
     /// </returns>
-    public async Task<string> GetConverterDeviceNumberAsync(CancellationToken ct = default)
+    public async Task<string> GetConverterSerialNumberAsync(CancellationToken ct = default)
     {
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0104);
-        CommunicationLogger.LogRaw(Name, ">>> 转接板指令: 读取设备编号", frame);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0104);
+        CommunicationLogger.LogRaw(Name, ">>> 转接板指令: 读取序列号", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
         var data = ParseConverterResponse(response, 0);
 
-        return Encoding.ASCII.GetString(data).TrimEnd('\0');
+        if (data.Length > ConverterSerialNumberMaxBytes)
+        {
+            throw new DeviceException(
+                $"转接板序列号响应长度超出范围: 最大 {ConverterSerialNumberMaxBytes} 字节，实际 {data.Length} 字节");
+        }
+
+        int terminatorIndex = Array.IndexOf(data, (byte)0);
+        int serialNumberLength = terminatorIndex >= 0 ? terminatorIndex : data.Length;
+        return Encoding.ASCII.GetString(data, 0, serialNumberLength);
     }
 
     /// <summary>
-    /// 设置转接板设备编号（功能码 0x0105）
-    /// 写入 ASCII 字符串，最大 16 字节
+    /// 写入转接板序列号（功能码 0x0105）
+    /// 写入以 NUL 结尾的 ASCII 字符串，总长度最大 16 字节
     /// </summary>
-    /// <param name="deviceNumber">
-    /// 设备编号字符串（最大 16 字节）
+    /// <param name="serialNumber">
+    /// 转接板序列号（最多 15 个 ASCII 字符，结尾 NUL 占 1 字节）
     /// </param>
     /// <param name="ct">
     /// 取消令牌
     /// </param>
-    public async Task SetConverterDeviceNumberAsync(string deviceNumber, CancellationToken ct = default)
+    public async Task SetConverterSerialNumberAsync(string serialNumber, CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(deviceNumber))
-            throw new ArgumentException("设备编号不能为空", nameof(deviceNumber));
+        if (string.IsNullOrEmpty(serialNumber))
+            throw new ArgumentException("转接板序列号不能为空", nameof(serialNumber));
 
-        var bytes = Encoding.ASCII.GetBytes(deviceNumber);
-        if (bytes.Length > 16)
-            throw new ArgumentException("设备编号不能超过 16 字节", nameof(deviceNumber));
+        foreach (char character in serialNumber)
+        {
+            if (character == '\0' || character > 0x7F)
+            {
+                throw new ArgumentException("转接板序列号只能包含 ASCII 字符且不能包含 NUL", nameof(serialNumber));
+            }
+        }
 
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0105, bytes);
-        CommunicationLogger.LogRaw(Name, $">>> 转接板指令: 设置设备编号 ({deviceNumber})", frame);
+        var serialNumberBytes = Encoding.ASCII.GetBytes(serialNumber);
+        if (serialNumberBytes.Length >= ConverterSerialNumberMaxBytes)
+        {
+            throw new ArgumentException(
+                $"转接板序列号不能超过 {ConverterSerialNumberMaxBytes - 1} 个 ASCII 字符",
+                nameof(serialNumber));
+        }
+
+        var payload = new byte[serialNumberBytes.Length + 1];
+        Array.Copy(serialNumberBytes, payload, serialNumberBytes.Length);
+
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0105, payload);
+        CommunicationLogger.LogRaw(Name, $">>> 转接板指令: 写入序列号 ({serialNumber})", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
         ParseConverterResponse(response, 0); // 验证无错误
+    }
+
+    /// <summary>
+    /// 读取转接板设备编号（功能码 0x0104）。
+    /// </summary>
+    /// <remarks>
+    /// 兼容旧 API；设备编号即转接板序列号。
+    /// </remarks>
+    public Task<string> GetConverterDeviceNumberAsync(CancellationToken ct = default)
+    {
+        return GetConverterSerialNumberAsync(ct);
+    }
+
+    /// <summary>
+    /// 设置转接板设备编号（功能码 0x0105）。
+    /// </summary>
+    /// <remarks>
+    /// 兼容旧 API；设备编号即转接板序列号。
+    /// </remarks>
+    public Task SetConverterDeviceNumberAsync(string deviceNumber, CancellationToken ct = default)
+    {
+        return SetConverterSerialNumberAsync(deviceNumber, ct);
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -1270,7 +2221,7 @@ public class PS02Base : DeviceBase.DeviceBase
     /// </returns>
     public async Task<ConverterMeasurementResult> GetMeasurementProjectAsync(CancellationToken ct = default)
     {
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0211);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0211);
         CommunicationLogger.LogRaw(Name, ">>> 转接板指令: 读取当前测量项目", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -1296,7 +2247,7 @@ public class PS02Base : DeviceBase.DeviceBase
     /// </param>
     public async Task CloseMeasurementProjectAsync(OutputProject project, CancellationToken ct = default)
     {
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0212, new byte[] { (byte)project });
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0212, new byte[] { (byte)project });
         CommunicationLogger.LogRaw(Name, $">>> 转接板指令: 关闭输出项目 ({project})", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -1318,7 +2269,7 @@ public class PS02Base : DeviceBase.DeviceBase
     /// </returns>
     public async Task<ushort> GetCalibrationCountAsync(CancellationToken ct = default)
     {
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0282);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0282);
         CommunicationLogger.LogRaw(Name, ">>> 转接板指令: 读取校准份数", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -1345,13 +2296,13 @@ public class PS02Base : DeviceBase.DeviceBase
     {
         // 参数：索引（2字节大端）
         var paramData = new byte[] { (byte)(index >> 8), (byte)(index & 0xFF) };
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0281, paramData);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0281, paramData);
         CommunicationLogger.LogRaw(Name, $">>> 转接板指令: 读取校准数据 (索引:{index})", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
 
         // 解析响应帧
-        if (!_converterFrameStrategy.TryParseRawFrame(response, out _, out byte[] frameData))
+        if (!_cppiV3FrameStrategy.TryParseRawFrame(response, out _, out byte[] frameData))
             throw new DeviceException($"转接板响应帧解析失败，数据: {BitConverter.ToString(response)}");
 
         if (frameData.Length < 1)
@@ -1394,7 +2345,7 @@ public class PS02Base : DeviceBase.DeviceBase
             throw new ArgumentNullException(nameof(calibrationData));
 
         var data = SerializeCalibrationData(calibrationData);
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0280, data);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0280, data);
         CommunicationLogger.LogRaw(Name, ">>> 转接板指令: 写入校准数据", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -1418,7 +2369,7 @@ public class PS02Base : DeviceBase.DeviceBase
     /// </param>
     public async Task SetModulePowerAsync(ModulePowerState state, CancellationToken ct = default)
     {
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0410, new byte[] { (byte)state });
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0410, new byte[] { (byte)state });
         CommunicationLogger.LogRaw(Name, $">>> 转接板指令: 模块电源控制 ({state})", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -1434,7 +2385,7 @@ public class PS02Base : DeviceBase.DeviceBase
     /// </param>
     public async Task SendHeartbeatAsync(CancellationToken ct = default)
     {
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0500);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0500);
         CommunicationLogger.LogRaw(Name, ">>> 转接板指令: 心跳", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -1459,11 +2410,62 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task<AdCodeResult> ReadAdCodeAsync(CancellationToken ct = default)
     {
         // 构建 Modbus RTU 读帧：F40 读寄存器 0x7000，共 32 个寄存器（64 字节）
-        var modbusFrame = BuildModbusReadFrame(_slaveAddress, 0x28, 0x7000, 0x0020);
+        var modbusFrame = BuildModbusReadFrame(_slaveAddress, 0x28, PS02Registers.AdcRawData, 0x0020);
         CommunicationLogger.LogRaw(Name, ">>> Modbus RTU: 读取 AD 码 (F40 0x7000, 32寄存器)", modbusFrame);
 
-        var modbusResponse = await SendModbusForwardAsync(modbusFrame, ct);
+        // 先清掉本次请求之前残留的字节（上一条指令的迟到应答）。
+        // 注意：只在「发送前」清一次；重试之间不再清（清空会把属于自己的迟到应答一起丢掉，见重试方法说明）。
+        await DrainReceiveBufferAsync(ct);
+
+        // 32 寄存器属长报文，模块偶发不响应时转接板会回传残帧/未定义错误码。
+        // 关键：用帧级过滤器把「上一拍的迟到应答」（如 OWI 使能的 01-29-80-00-00-01-B4-0C）
+        // 丢弃后继续等真正属于自己的 F40 应答，而不是收到脏帧就判超时。
+        var modbusResponse = await SendModbusForwardWithRetryAsync(
+            modbusFrame,
+            "读取 AD 码",
+            ct,
+            maxAttempts: 3,
+            acceptResponse: IsAdCodeModbusResponse,
+            validateResponse: ValidateAdCodeFrame,
+            ensureRs485Channel: true);
+
         return ParseAdCodeResponse(modbusResponse);
+    }
+
+    /// <summary>
+    /// 判断 Modbus 应答是否为本次 F40(0x28) 读 AD 码的应答：从站地址 / 功能码 0x28 / 字节数 ≥ 64。
+    /// 用于接收层的帧过滤：不符合的完整帧视为「上一拍的迟到应答」，丢弃后继续等待。
+    /// </summary>
+    /// <param name="response">去掉转接板错误码后的 Modbus 应答。</param>
+    /// <returns>true=属于本条指令的应答。</returns>
+    private bool IsAdCodeModbusResponse(byte[] response)
+    {
+        return response is { Length: >= 3 }
+            && response[0] == _slaveAddress
+            && response[1] == 0x28
+            && response[2] >= 64;
+    }
+
+    /// <summary>
+    /// 校验 AD 码响应帧头：从站地址 / 功能码 0x28 / 字节数 64。
+    /// 帧头不符基本都是「上一条指令的迟到应答」被误收（例如 OWI 使能的 F41 应答
+    /// 01-29-80-00-00-01-84-0C，功能码 0x29 且长度为 8 字节）。
+    /// </summary>
+    /// <param name="response">转接板返回的 Modbus 响应。</param>
+    private void ValidateAdCodeFrame(byte[] response)
+    {
+        if (response is null || response.Length < 3)
+        {
+            throw new DeviceException(
+                $"AD码响应过短：{response?.Length ?? 0} 字节，数据={BitConverter.ToString(response ?? Array.Empty<byte>())}");
+        }
+
+        if (response[0] != _slaveAddress || response[1] != 0x28 || response[2] != 64)
+        {
+            throw new DeviceException(
+                $"AD码响应帧头不符（多为上一条指令的迟到应答）：{BitConverter.ToString(response)}，" +
+                $"期望 从站=0x{_slaveAddress:X2}/功能码=0x28/字节数=0x40");
+        }
     }
 
     /// <summary>
@@ -1504,7 +2506,8 @@ public class PS02Base : DeviceBase.DeviceBase
 
     /// <summary>
     /// 通过转接板设置调试模式电压输出（F41 写寄存器 0x8003）
-    /// 指令示例：0.5V → 01 29 80 03 00 01 02 06 66 67 5F；10V → 01 29 80 03 00 01 02 7F FF 84 A5
+    /// 2V5REF（2.5V 基准）× GAIN=5 → 满量程 12.5V，DAC = V / 12.5 * 65535。
+    /// 指令示例：0.5V → 01 29 80 03 00 01 02 0A 3D 23 A4；10V → 01 29 80 03 00 01 02 CC CC B1 80
     /// </summary>
     /// <param name="output">
     /// 电压输出档位（0.5V / 10V）
@@ -1562,9 +2565,18 @@ public class PS02Base : DeviceBase.DeviceBase
             throw new DeviceException($"AD码响应从站地址错误: 0x{response[0]:X2}（期望0x{_slaveAddress:X2}）");
         }
 
+        // Modbus 异常应答：功能码最高位置 1（如 0xA8），第 3 字节为异常码
+        if ((response[1] & 0x80) != 0)
+        {
+            var exceptionCode = response.Length > 2 ? response[2] : (byte)0;
+            throw new DeviceException(
+                $"AD码读取被模块拒绝（Modbus 异常应答）：功能码 0x{response[1]:X2}，异常码 0x{exceptionCode:X2}，" +
+                $"数据={BitConverter.ToString(response)}");
+        }
+
         if (response[1] != 0x28)
         {
-            throw new DeviceException($"AD码响应功能码错误: 0x{response[1]:X2}（期望0x28）");
+            throw new DeviceException($"AD码响应功能码错误: 0x{response[1]:X2}（期望0x28），数据={BitConverter.ToString(response)}");
         }
 
         int byteCount = response[2];
@@ -1610,11 +2622,18 @@ public class PS02Base : DeviceBase.DeviceBase
     /// </param>
     private async Task SendModbusForwardOnlyAsync(byte[] modbusFrame, CancellationToken ct)
     {
+        EnsureCpplV3("转接板 Modbus 单向转发");
+
         var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0400, modbusFrame);
         CommunicationLogger.LogRaw(Name, ">>> 转接板 Modbus 转发(单向, 无返回)", frame);
 
         // 单向发送：清空接收缓冲区后写出，不等待响应
         await RawChannel.SendRawAsync(frame, ct);
+
+        // 单向指令转接板仍会回一帧应答（通常只有错误码），这里发完后稍等再清一次缓冲区，
+        // 避免这条"迟到应答"被下一条命令当成自己的响应（表现为响应头/长度不匹配）。
+        await Task.Delay(80, ct);
+        await RawChannel.ClearReceiveBufferAsync(ct);
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -1842,11 +2861,11 @@ public class PS02Base : DeviceBase.DeviceBase
     // ═══════════════════════════════════════════════════════════
 
     /// <summary>
-    /// 移除 F40 响应中转换板添加的额外 0x00 前缀字节。
+    /// 移除 F40/F41 响应中转换板添加的额外 0x00 前缀字节。
     /// 转换板在 CPPI V3 数据字段中会添加一个多余的 0x00 字节，
     /// 使标准 Modbus 响应偏移 1 字节。
     /// </summary>
-    private static byte[] NormalizeF40Response(byte[] raw)
+    private static byte[] NormalizeModbusResponse(byte[] raw)
     {
         if (raw == null || raw.Length < 2)
             return raw;
@@ -1860,6 +2879,43 @@ public class PS02Base : DeviceBase.DeviceBase
             return result;
         }
         return raw;
+    }
+
+    /// <summary>
+    /// 解析 F40 响应中的 int32 小端数据。
+    /// </summary>
+    private int ParseF40Int32LittleEndian(byte[] raw, string fieldName)
+    {
+        var normalized = NormalizeModbusResponse(raw);
+        if (normalized == null || normalized.Length < 7)
+        {
+            throw new DeviceException(
+                $"{fieldName} F40 响应无效: 长度={normalized?.Length ?? 0}，期望至少 7 字节");
+        }
+
+        if (normalized[0] != _slaveAddress)
+        {
+            throw new DeviceException(
+                $"{fieldName}响应从站地址错误: 0x{normalized[0]:X2}，期望 0x{_slaveAddress:X2}");
+        }
+
+        if (normalized[1] != 0x28)
+        {
+            throw new DeviceException(
+                $"{fieldName}响应功能码错误: 0x{normalized[1]:X2}，期望 0x28");
+        }
+
+        if (normalized[2] < 4)
+        {
+            throw new DeviceException(
+                $"{fieldName}响应数据长度不足: {normalized[2]} 字节，期望至少 4 字节");
+        }
+
+        uint encoded = (uint)(normalized[3]
+            | (normalized[4] << 8)
+            | (normalized[5] << 16)
+            | (normalized[6] << 24));
+        return unchecked((int)encoded);
     }
 
     /// <summary>
@@ -1951,31 +3007,6 @@ public class PS02Base : DeviceBase.DeviceBase
     }
 
     /// <summary>
-    /// 计算 Modbus CRC16（多项式 0xA001，初始值 0xFFFF）
-    /// </summary>
-    private static ushort CalculateModbusCrc16(byte[] data, int length)
-    {
-        ushort crc = 0xFFFF;
-        for (int i = 0; i < length; i++)
-        {
-            crc ^= data[i];
-            for (int j = 0; j < 8; j++)
-            {
-                if ((crc & 0x0001) != 0)
-                {
-                    crc >>= 1;
-                    crc ^= 0xA001;
-                }
-                else
-                {
-                    crc >>= 1;
-                }
-            }
-        }
-        return crc;
-    }
-
-    /// <summary>
     /// 构建完整的 Modbus RTU 读帧（含从机地址、功能码、寄存器地址、数量、CRC16）
     /// 用于 F03/F40 读寄存器指令（无字节数段）
     /// </summary>
@@ -1991,7 +3022,7 @@ public class PS02Base : DeviceBase.DeviceBase
         frame[5] = (byte)(registerCount & 0xFF);   // 寄存器数量低字节
 
         // 计算 CRC16（不含 CRC 本身）
-        ushort crc = CalculateModbusCrc16(frame, 6);
+        ushort crc = ModbusCrc16.Compute(frame, 0, 6);
         frame[6] = (byte)(crc & 0xFF);
         frame[7] = (byte)((crc >> 8) & 0xFF);
 
@@ -2022,7 +3053,7 @@ public class PS02Base : DeviceBase.DeviceBase
         }
 
         // 计算 CRC16（不含 CRC 本身）
-        ushort crc = CalculateModbusCrc16(frame, frameLen - 2);
+        ushort crc = ModbusCrc16.Compute(frame, 0, frameLen - 2);
         frame[frameLen - 2] = (byte)(crc & 0xFF);
         frame[frameLen - 1] = (byte)((crc >> 8) & 0xFF);
 
@@ -2067,6 +3098,105 @@ public class PS02Base : DeviceBase.DeviceBase
     // ═══════════════════════════════════════════════════════════
 
     /// <summary>
+    /// 读取标准板卡序列号（功能码 0x0104）。
+    /// 返回以 NUL 结尾的 ASCII 字符串，最大 16 字节。
+    /// </summary>
+    /// <param name="ct">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 标准板卡序列号。
+    /// </returns>
+    public async Task<string> GetStandardBoardSerialNumberAsync(CancellationToken ct = default)
+    {
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0104);
+        CommunicationLogger.LogRaw(Name, ">>> 标准板卡指令: 读取序列号", frame);
+
+        var response = await SendRawFrameAsync(frame, ct);
+        var data = ParseConverterResponse(response, 0);
+
+        if (data.Length > StandardBoardSerialNumberMaxBytes)
+        {
+            throw new DeviceException(
+                $"标准板卡序列号响应长度超出范围: 最大 {StandardBoardSerialNumberMaxBytes} 字节，实际 {data.Length} 字节");
+        }
+
+        int terminatorIndex = Array.IndexOf(data, (byte)0);
+        int serialNumberLength = terminatorIndex >= 0 ? terminatorIndex : data.Length;
+        return Encoding.ASCII.GetString(data, 0, serialNumberLength);
+    }
+
+    /// <summary>
+    /// 读取标准板卡固件版本（功能码 0x0106）。
+    /// 返回以 NUL 结尾的 ASCII 字符串，最大 32 字节。
+    /// </summary>
+    /// <param name="ct">
+    /// 取消令牌。
+    /// </param>
+    /// <returns>
+    /// 标准板卡固件版本。
+    /// </returns>
+    public async Task<string> GetStandardBoardFirmwareVersionAsync(CancellationToken ct = default)
+    {
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0106);
+        CommunicationLogger.LogRaw(Name, ">>> 标准板卡指令: 读取固件版本", frame);
+
+        var response = await SendRawFrameAsync(frame, ct);
+        var data = ParseConverterResponse(response, 0);
+
+        if (data.Length > StandardBoardFirmwareVersionMaxBytes)
+        {
+            throw new DeviceException(
+                $"标准板卡固件版本响应长度超出范围: 最大 {StandardBoardFirmwareVersionMaxBytes} 字节，实际 {data.Length} 字节");
+        }
+
+        int terminatorIndex = Array.IndexOf(data, (byte)0);
+        int versionLength = terminatorIndex >= 0 ? terminatorIndex : data.Length;
+        return Encoding.ASCII.GetString(data, 0, versionLength);
+    }
+
+    /// <summary>
+    /// 写入标准板卡序列号（功能码 0x0105）。
+    /// 写入以 NUL 结尾的 ASCII 字符串，总长度最大 16 字节。
+    /// </summary>
+    /// <param name="serialNumber">
+    /// 标准板卡序列号（最多 15 个 ASCII 字符，结尾 NUL 占 1 字节）。
+    /// </param>
+    /// <param name="ct">
+    /// 取消令牌。
+    /// </param>
+    public async Task SetStandardBoardSerialNumberAsync(string serialNumber, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(serialNumber))
+            throw new ArgumentException("标准板卡序列号不能为空", nameof(serialNumber));
+
+        foreach (char character in serialNumber)
+        {
+            if (character == '\0' || character > 0x7F)
+            {
+                throw new ArgumentException("标准板卡序列号只能包含 ASCII 字符且不能包含 NUL", nameof(serialNumber));
+            }
+        }
+
+        var serialNumberBytes = Encoding.ASCII.GetBytes(serialNumber);
+        if (serialNumberBytes.Length >= StandardBoardSerialNumberMaxBytes)
+        {
+            throw new ArgumentException(
+                $"标准板卡序列号不能超过 {StandardBoardSerialNumberMaxBytes - 1} 个 ASCII 字符",
+                nameof(serialNumber));
+        }
+
+        var payload = new byte[serialNumberBytes.Length + 1];
+        Array.Copy(serialNumberBytes, payload, serialNumberBytes.Length);
+
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0105, payload);
+        CommunicationLogger.LogRaw(Name, $">>> 标准板卡指令: 写入序列号 ({serialNumber})", frame);
+
+        var response = await SendRawFrameAsync(frame, ct);
+        ParseConverterResponse(response, 0);
+    }
+
+    /// <summary>
     /// 设定输出项目（标准板卡功能码 0x0210）
     /// </summary>
     /// <param name="project">
@@ -2081,7 +3211,7 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task SetStandardBoardOutputProjectAsync(OutputProject project, OutputValueType valueType, CancellationToken ct = default)
     {
         var paramData = new byte[] { (byte)project, (byte)valueType };
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0210, paramData);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0210, paramData);
         CommunicationLogger.LogRaw(Name, $">>> 标准板卡指令: 设定输出项目 (项目:{project}, 值类型:{valueType})", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -2099,7 +3229,7 @@ public class PS02Base : DeviceBase.DeviceBase
     /// </returns>
     public async Task<MeasurementResult> GetStandardBoardOutputProjectAsync(CancellationToken ct = default)
     {
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0211);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0211);
         var response = await SendRawFrameAsync(frame, ct);
         var data = ParseConverterResponse(response, 2); // 1 + 1 = 2 bytes
 
@@ -2122,7 +3252,7 @@ public class PS02Base : DeviceBase.DeviceBase
     public async Task CloseStandardBoardOutputProjectAsync(OutputProject project, CancellationToken ct = default)
     {
         var paramData = new byte[] { (byte)project };
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0212, paramData);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0212, paramData);
         CommunicationLogger.LogRaw(Name, $">>> 标准板卡指令: 关闭输出项目 (项目:{project})", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -2140,7 +3270,7 @@ public class PS02Base : DeviceBase.DeviceBase
     /// </returns>
     public async Task<DeviceInterfaceType> ScanStandardBoardDeviceAsync(CancellationToken ct = default)
     {
-        var frame = _converterFrameStrategy.BuildRawFrame(0x300);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x300);
         CommunicationLogger.LogRaw(Name, ">>> 标准板卡指令: 扫描从设备", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -2160,7 +3290,7 @@ public class PS02Base : DeviceBase.DeviceBase
     /// </returns>
     public async Task<ushort> GetStandardBoardCalibrationCountAsync(CancellationToken ct = default)
     {
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0282);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0282);
         CommunicationLogger.LogRaw(Name, ">>> 标准板卡指令: 读取校准份数", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
@@ -2204,12 +3334,12 @@ public class PS02Base : DeviceBase.DeviceBase
     {
         // 参数：索引（2 字节大端）
         var paramData = new byte[] { (byte)(index >> 8), (byte)(index & 0xFF) };
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0281, paramData);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0281, paramData);
         CommunicationLogger.LogRaw(Name, $">>> 标准板卡指令: 读取校准数据 (索引:{index})", frame);
 
         var response = await SendRawFrameAsync(frame, ct);
 
-        if (!_converterFrameStrategy.TryParseRawFrame(response, out _, out byte[] frameData))
+        if (!_cppiV3FrameStrategy.TryParseRawFrame(response, out _, out byte[] frameData))
             throw new DeviceException($"标准板卡响应帧解析失败，数据: {BitConverter.ToString(response)}");
 
         if (frameData.Length < 1)
@@ -2227,7 +3357,9 @@ public class PS02Base : DeviceBase.DeviceBase
             CommunicationLogger.LogError(Name,
                 $"标准板卡返回错误码: {errorCode} ({errorName}), 响应数据: {BitConverter.ToString(frameData)}");
 
-            throw new DeviceProtocolException(
+            // 使用 DeviceException 而非 DeviceProtocolException：转接板的执行错误等属于瞬时故障，
+            // 需要由 ExecuteWithRetryAsync 在应用层重试（与现场老平台行为一致）。
+            throw new DeviceException(
                 $"标准板卡返回错误: {errorName} (0x{errorCode:X2})，响应: {BitConverter.ToString(frameData)}");
         }
 
@@ -2253,7 +3385,7 @@ public class PS02Base : DeviceBase.DeviceBase
             throw new ArgumentNullException(nameof(calibrationData));
 
         var data = SerializeStandardBoardCalibrationData(calibrationData);
-        var frame = _converterFrameStrategy.BuildRawFrame(0x0280, data);
+        var frame = _cppiV3FrameStrategy.BuildRawFrame(0x0280, data);
         CommunicationLogger.LogRaw(Name, ">>> 标准板卡指令: 写入校准数据", frame);
 
         var response = await SendRawFrameAsync(frame, ct);

@@ -90,6 +90,7 @@
 | `LengthPrefixedFrameStrategy` | L2 | 长度字段定界，先校验上限再分配 |
 | `ZqwlFrameStrategy` | L2 | ZQWL 私有帧定界/校验和 |
 | `CpplV3FrameStrategy` | L2 | CPPI V3 定界 + CRC8/CRC16 |
+| `ModbusOverCpplV3FrameStrategy` | L2 | Modbus RTU over CPPI V3 组合封装（Modbus CRC16 + CPPI V3） |
 | `DirectDataLink` | L2 | 组帧发送与接收循环；不再持有重试；另实现 `IRawFrameChannel` |
 
 ### L5 协议会话

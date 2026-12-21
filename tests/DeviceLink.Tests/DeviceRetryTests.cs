@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using DeviceLink.DataLink;
 using DeviceLink.DeviceBase;
 using DeviceLink.Device.ZQWL;
 using DeviceLink.Device.DPSEX;
@@ -264,6 +266,55 @@ namespace DeviceLink.Tests
 
             Assert.Same(schedulerOptions, settings.RequestSchedulerOptions);
             Assert.Same(retryOptions, settings.RetryOptions);
+        }
+
+        [Fact]
+        public void DeviceCommSettings_ShareSingleDataLinkAndSchedulerOptions()
+        {
+            // 串口配置保留历史默认超时 10000/100
+            var serial = new SerialPortSettings("COM_DEVICELINK_TEST");
+            Assert.Equal(10000, serial.ReceiveTimeoutMs);
+            Assert.Equal(100, serial.ReceiveIdleTimeoutMs);
+
+            // 转发属性必须直接读写同一个 DataLinkOptions 实例
+            serial.ReceiveTimeoutMs = 1234;
+            serial.ReceiveIdleTimeoutMs = 56;
+            Assert.Equal(1234, serial.DataLinkOptions.ReceiveTimeoutMs);
+            Assert.Equal(56, serial.DataLinkOptions.ReceiveIdleTimeoutMs);
+
+            var custom = new DataLinkOptions { ReceiveTimeoutMs = 777, ReceiveIdleTimeoutMs = 33 };
+            serial.DataLinkOptions = custom;
+            Assert.Equal(777, serial.ReceiveTimeoutMs);
+            Assert.Equal(33, serial.ReceiveIdleTimeoutMs);
+
+            // TCP / 蓝牙沿用基类 DataLinkOptions 默认值 5000/50
+            var tcp = new TcpSettings();
+            Assert.Equal(5000, tcp.ReceiveTimeoutMs);
+            Assert.Equal(50, tcp.ReceiveIdleTimeoutMs);
+
+            var bluetooth = new BluetoothSettings();
+            Assert.Equal(5000, bluetooth.ReceiveTimeoutMs);
+            Assert.Equal(50, bluetooth.ReceiveIdleTimeoutMs);
+
+            // 重连配置转发到 RequestSchedulerOptions，且所有配置类都可用
+            var scheduler = new RequestSchedulerOptions { MaxConnectRetries = 3, ReconnectDelayMs = 25 };
+            tcp.RequestSchedulerOptions = scheduler;
+            Assert.Equal(3, tcp.MaxConnectRetries);
+            Assert.Equal(25, tcp.ReconnectDelayMs);
+
+            bluetooth.MaxConnectRetries = 2;
+            Assert.Equal(2, bluetooth.RequestSchedulerOptions.MaxConnectRetries);
+        }
+
+        [Fact]
+        public void LegacyTransportConstructors_StillBuildUsablePipelines()
+        {
+            // 旧串口/TCP 构造已统一走 DeviceCommSettings 装配路径，仍应生成可用管道并挂上调度器
+            using var serialDevice = new DPSEX("COM_DEVICELINK_TEST", (byte)255);
+            Assert.NotNull(serialDevice.RequestSchedulerOptions);
+
+            using var tcpDevice = new DPSEX(IPAddress.Loopback, 10001);
+            Assert.NotNull(tcpDevice.RequestSchedulerOptions);
         }
 
         private sealed class TestDevice : DeviceLink.DeviceBase.DeviceBase

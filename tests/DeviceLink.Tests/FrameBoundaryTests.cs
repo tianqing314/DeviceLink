@@ -44,6 +44,41 @@ namespace DeviceLink.Tests
         }
 
         [Fact]
+        public void Modbus_CustomF40ReadResponse_UsesByteCountToBoundFrame()
+        {
+            var strategy = new ModbusRtuFrameStrategy();
+
+            // PS02 F40(0x28) 读响应：[地址][0x28][字节数=12][12 字节 SN]
+            var payload = new byte[]
+            {
+                0x01, 0x28, 0x0C,
+                (byte)'C', (byte)'1', (byte)'0', (byte)'2', (byte)'5', (byte)'D',
+                (byte)'0', (byte)'1', (byte)'0', (byte)'0', (byte)'0', (byte)'1'
+            };
+            var frame = strategy.BuildFrame(payload);
+
+            Assert.Equal(3 + 12 + 2, frame.Length);
+            Assert.True(strategy.TryParseFrame(frame, out int frameLength, out byte[] data));
+            Assert.Equal(frame.Length, frameLength);
+            Assert.Equal(payload, data);
+        }
+
+        [Fact]
+        public void Modbus_CustomF41WriteResponse_IsFixedEightBytes()
+        {
+            var strategy = new ModbusRtuFrameStrategy();
+
+            // PS02 F41(0x29) 写确认响应：回显 [地址][功能码][寄存器地址 2B][数量 2B]
+            var payload = new byte[] { 0x01, 0x29, 0x51, 0xA0, 0x00, 0x06 };
+            var frame = strategy.BuildFrame(payload);
+
+            Assert.Equal(8, frame.Length);
+            Assert.True(strategy.TryParseFrame(frame, out int frameLength, out byte[] data));
+            Assert.Equal(8, frameLength);
+            Assert.Equal(payload, data);
+        }
+
+        [Fact]
         public void Modbus_IncompleteFrame_WaitsInsteadOfGuessing()
         {
             var strategy = new ModbusRtuFrameStrategy();

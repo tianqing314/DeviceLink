@@ -117,6 +117,24 @@ namespace DeviceLink.Tests
         }
 
         [Fact]
+        public void RequestChannel_WithSchedulerOptions_IsRejected()
+        {
+            // 显式请求通道（如 MqttSession）不会再创建 RequestScheduler；
+            // 再配置调度参数会被静默忽略，构建器必须直接拒绝
+            var dataLink = new DirectDataLink(
+                new LoopbackTransport(), new DelimiterFrameStrategy(new byte[] { 0 }));
+            using var channel = new RequestScheduler(dataLink);
+
+            var builder = new CommunicationPipelineBuilder()
+                .UseRequestChannel(channel)
+                .UseRequestSchedulerOptions(new RequestSchedulerOptions())
+                .UseProtocol(new ModbusRtuCodec(1));
+
+            var ex = Assert.Throws<InvalidOperationException>(() => builder.Build());
+            Assert.Contains("RequestSchedulerOptions", ex.Message);
+        }
+
+        [Fact]
         public void ModbusTcp_KeepsSessionLayerAsGap()
         {
             using var pipeline = new CommunicationPipelineBuilder()

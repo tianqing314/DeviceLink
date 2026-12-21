@@ -103,6 +103,11 @@ namespace DeviceLink.Pipeline
                 reason: "CPPL V3 帧定界、CRC8/CRC16 双层校验。帧头流水号是协议字段，" +
                         "仅用于对端匹配，不构成本框架的会话层服务。");
 
+            OsiLayerRegistry.Register<ModbusOverCpplV3FrameStrategy>(
+                "ModbusOverCpplV3FrameStrategy", "L2",
+                reason: "Modbus RTU over CPPI V3 组合帧策略：负责 Modbus CRC16 追加/剥离与 CPPI V3 封装，" +
+                        "使通用 CPPI V3 帧策略不感知 Modbus。");
+
             OsiLayerRegistry.Register<DirectDataLink>(
                 "DirectDataLink", "L2",
                 reason: "只负责组帧发送与接收循环中的帧解析。" +

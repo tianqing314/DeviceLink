@@ -36,6 +36,12 @@ namespace DeviceLink.DataLink
         /// <param name="frame">已经拼装完整的帧</param>
         /// <param name="ct">取消令牌</param>
         Task SendRawAsync(byte[] frame, CancellationToken ct = default);
+
+        /// <summary>
+        /// 丢弃接收缓冲区中的残留字节（例如上一条指令的迟到应答）。
+        /// </summary>
+        /// <param name="ct">取消令牌</param>
+        Task ClearReceiveBufferAsync(CancellationToken ct = default);
     }
 
     /// <summary>
@@ -57,5 +63,12 @@ namespace DeviceLink.DataLink
         /// 为 null 时只按空闲超时定界。
         /// </summary>
         public Func<byte[], int>? TryParse { get; set; }
+
+        /// <summary>
+        /// 帧过滤器：对 <see cref="TryParse"/> 已切出的完整帧进行判断，
+        /// 返回 false 表示该帧不属于本次请求（例如上一拍的迟到应答），
+        /// 链路层丢弃该帧后继续等待后续字节。为 null 时接受任意完整帧。
+        /// </summary>
+        public Func<byte[], bool>? AcceptFrame { get; set; }
     }
 }

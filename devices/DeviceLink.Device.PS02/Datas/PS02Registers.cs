@@ -56,9 +56,93 @@ public static class PS02Registers
     public const ushort MigrationRangeUpper = 0x5140;
 
     /// <summary>
+    /// 标定量程下限（float32 小端，kPa）
+    /// </summary>
+    public const ushort CalibrationRangeLower = 0x513A;
+
+    /// <summary>
+    /// 标定量程上限（float32 小端，kPa）
+    /// </summary>
+    public const ushort CalibrationRangeUpper = 0x513C;
+
+    /// <summary>
+    /// 量程迁移生效标志（uint16：0x0001 生效）
+    /// </summary>
+    public const ushort MigrationRangeFlag = 0x5142;
+
+    /// <summary>
+    /// 清零值（float32 小端，占 2 个寄存器，用于绝压迁移密封表压时的去皮偏移）
+    /// </summary>
+    public const ushort ZeroValue = 0x512E;
+
+    // ═══════════════════════════════════════════════════════════
+    // 地址空间2（0x7000 起，只读实时数据）
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// AD 码原始数据区起始地址（32 个寄存器）：压力 ADC、温度 ADC、各级压力值、TMP1075 原码
+    /// </summary>
+    public const ushort AdcRawData = 0x7000;
+
+    /// <summary>
+    /// TMP1075 温度传感器原码（位于 AD 码数据区第 15 个寄存器，即 0x7000 起偏移 14）
+    /// </summary>
+    public const ushort Tm1075RawCode = 0x700E;
+
+    /// <summary>
     /// 序列号起始地址（string，12字节 ASCII）
     /// </summary>
     public const ushort SerialNumber = 0x51A0;
+
+    /// <summary>
+    /// MODEL 型号起始地址（string，32 个寄存器 = 64 字节 ASCII）
+    /// </summary>
+    public const ushort ModelString = 0x5094;
+
+    /// <summary>
+    /// MODEL 型号占用的寄存器数量（32 个 = 64 字节）。
+    /// </summary>
+    public const int ModelRegisterCount = 32;
+
+    /// <summary>
+    /// U9 编码起始地址（string，6 个寄存器 = 12 字节 ASCII）
+    /// </summary>
+    public const ushort U9Code = 0x50B8;
+
+    /// <summary>
+    /// 生产日期起始地址（string，4 个寄存器 = 8 字节 ASCII，格式 yyyyMMdd）
+    /// </summary>
+    public const ushort ProductionDate = 0x519C;
+
+    /// <summary>
+    /// 工厂 SN 起始地址（string，7 个寄存器 = 14 字节 ASCII）
+    /// </summary>
+    public const ushort FactorySerialNumber = 0x51A8;
+
+    /// <summary>
+    /// 工厂 SN 占用的寄存器数量（7 个 = 14 字节）。
+    /// </summary>
+    public const int FactorySerialNumberRegisterCount = 7;
+
+    /// <summary>
+    /// 线性修正段 CRC16（覆盖 0x5094~0x50EF，含 MODEL/U9）
+    /// </summary>
+    public const ushort LinearCorrectionCrc = 0x50F0;
+
+    /// <summary>
+    /// 线性修正头（点数/生效标志/Q 值）
+    /// </summary>
+    public const ushort LinearCorrectionHead = 0x5090;
+
+    /// <summary>
+    /// 输出电压下限起始地址（float32，小端，单位 V，占 2 个寄存器）
+    /// </summary>
+    public const ushort OutputVoltageLower = 0x51B0;
+
+    /// <summary>
+    /// 输出电压上限起始地址（float32，小端，单位 V，占 2 个寄存器）
+    /// </summary>
+    public const ushort OutputVoltageUpper = 0x51B2;
 
     /// <summary>
     /// 软件更新年
@@ -86,9 +170,24 @@ public static class PS02Registers
     public const ushort HardwareVersion = 0x801A;
 
     /// <summary>
-    /// 模块类型（uint16：A=绝对压力, V=真空, D=差压）
+    /// 模块类型（uint16 字符码：'A'=电流型, 'V'=电压型, 'D'=数字型/485）
+    /// 注意：MODEL 型号里的输出码不同 —— 电流=A、电压=C、485=RS。
     /// </summary>
     public const ushort ModuleType = 0x8020;
+
+    // ═══════════════════════════════════════════════════════════
+    // 调试实时数据（只读，掉电丢失）
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>
+    /// A 段温补压力定点 Q 值起始地址（int32 小端，占 2 个寄存器）
+    /// </summary>
+    public const ushort TemperatureCompensationAQ = 0x503C;
+
+    /// <summary>
+    /// 清零后压力值起始地址（int32 小端，占 2 个寄存器，只读）
+    /// </summary>
+    public const ushort ZeroedPressure = 0x700C;
 
     // ═══════════════════════════════════════════════════════════
     // 寄存器地址空间3（调试用，掉电丢失）

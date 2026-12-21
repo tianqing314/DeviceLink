@@ -35,7 +35,7 @@ namespace DeviceLink.Tests.PS02
             _output = output;
 
             // 从环境变量读取 TCP 配置，默认 127.0.0.1:10001
-            _host = Environment.GetEnvironmentVariable("PS02_TCP_HOST") ?? "192.168.40.252";
+            _host = Environment.GetEnvironmentVariable("PS02_TCP_HOST") ?? "192.168.41.26";
             _port = int.TryParse(Environment.GetEnvironmentVariable("PS02_TCP_PORT"), out var p) ? p : 1030;
             _slaveAddress = byte.TryParse(Environment.GetEnvironmentVariable("PS02_SLAVE_ADDRESS"), out var addr) ? addr : (byte)1;
 
@@ -1227,7 +1227,7 @@ namespace DeviceLink.Tests.PS02
 
                 try
                 {
-                    await _device!.GetSerialNumberAsync(cts.Token);
+                    string sn = await _device!.GetSerialNumberAsync();
                     _output.WriteLine("警告: 操作在取消前完成");
                 }
                 catch (OperationCanceledException)

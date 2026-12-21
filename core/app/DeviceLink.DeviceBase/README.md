@@ -56,6 +56,9 @@
 | 10 | `DeviceBase(DeviceCommSettings settings, IProtocolCodec codec)` | 通信配置实例（未指定帧策略时按协议自动选择） |
 | 11 | `DeviceBase(DeviceCommSettings settings, IProtocolCodec codec, IFrameStrategy frameStrategy)` | 通信配置实例 + 自定义帧策略 |
 
+> 串口/TCP/蓝牙的直连构造内部会转成对应的 `DeviceCommSettings` 再装配，装配路径与配置类构造函数完全一致；
+> 需要配置调度/重试/日志时，优先使用 `DeviceCommSettings` 构造。
+>
 > 串口/TCP 构造中，当未显式指定帧策略时，框架通过 `ProtocolRegistry` 按协议类型自动选择：
 > `ModbusTcpCodec` → `LengthPrefixedFrameStrategy`（MBAP 长度前缀）、`ModbusRtuCodec` → `ModbusRtuFrameStrategy`、
 > `ZqwlCodec` → `ZqwlFrameStrategy`、`ScpiCodec`/`ConSTCodec` → 按编解码器自身的帧终止符。
@@ -69,6 +72,17 @@
 #### `DeviceCommSettings`（抽象类）
 
 设备通信配置基类，内部通过 `CommunicationPipelineBuilder` 组装完整的 OSI 通信栈。
+
+| 属性 | 类型 | 默认值 | 描述 |
+|------|------|--------|------|
+| `DataLinkOptions` | DataLinkOptions | 新建 | 数据链路层配置（接收超时/空闲超时/轮询间隔/累积上限），各传输配置共用这一个实例 |
+| `ReceiveTimeoutMs` | int | 5000（串口配置为 10000） | 转发到 `DataLinkOptions.ReceiveTimeoutMs` |
+| `ReceiveIdleTimeoutMs` | int | 50（串口配置为 100） | 转发到 `DataLinkOptions.ReceiveIdleTimeoutMs` |
+| `RequestSchedulerOptions` | RequestSchedulerOptions | 新建 | 应用层请求调度配置（重连、请求超时等） |
+| `MaxConnectRetries` | int | 0 | 转发到 `RequestSchedulerOptions.MaxConnectRetries`，只在请求确定未送达时重连重发 |
+| `ReconnectDelayMs` | int | 300 | 转发到 `RequestSchedulerOptions.ReconnectDelayMs` |
+| `RetryOptions` | RetryOptions | 新建 | 应用层读事务重试配置（仅幂等读生效） |
+| `LoggerFactory` | ILoggerFactory? | null | 日志工厂，设置后 L2/L5 收发日志才会真正输出 |
 
 #### `SerialPortSettings : DeviceCommSettings`
 
@@ -85,12 +99,14 @@
 | FrameStrategy | IFrameStrategy? | null | 自定义帧策略（null 时使用分隔符策略） |
 | DtrEnable | bool | false | 启用 DTR 信号 |
 | RtsEnable | bool | false | 启用 RTS 信号 |
-| ReceiveTimeoutMs | int | 10000 | 接收超时时间（毫秒） |
-| ReceiveIdleTimeoutMs | int | 100 | 接收空闲超时（毫秒） |
+| ReceiveTimeoutMs | int | 10000 | 接收超时时间（毫秒，转发到 `DataLinkOptions`） |
+| ReceiveIdleTimeoutMs | int | 100 | 接收空闲超时（毫秒，转发到 `DataLinkOptions`） |
 | MaxConnectRetries | int | 0 | 连接失败/断开时的重连重发次数（**只在请求确定未送达时重发**） |
 | ReconnectDelayMs | int | 300 | 重连间隔（毫秒） |
 | RequestSchedulerOptions | RequestSchedulerOptions | 新建 | 应用层请求调度配置（重连、请求超时等），`MaxConnectRetries` 即其代理属性；可通过 `DeviceBase.RequestSchedulerOptions` 在实例上调整 |
 | LoggerFactory | ILoggerFactory? | null | 日志工厂，设置后 L2/L5 收发日志才会真正输出 |
+
+> 其余配置（`DataLinkOptions`、`RetryOptions` 等）继承自 `DeviceCommSettings`，默认值见基类表格。
 
 **静态方法**: `SerialPortSettings.CreateDefault(string portName)` - 创建默认串口配置（9600,8,1,None）。
 
@@ -132,10 +148,8 @@ MQTT 通信配置：
 | BluetoothOptions | BluetoothOptions | `new BluetoothOptions()` | 蓝牙配置选项 |
 | Delimiter | byte[] | `{0}` | 帧分隔符 |
 | FrameStrategy | IFrameStrategy? | null | 自定义帧策略 |
-| ReceiveTimeoutMs | int | 5000 | 接收超时（毫秒，蓝牙建议 ≥10000） |
-| ReceiveIdleTimeoutMs | int | 50 | 接收空闲超时（毫秒） |
-| MaxConnectRetries | int | 0 | 连接失败/断开时的重连重发次数（蓝牙建议 2-3） |
-| ReconnectDelayMs | int | 300 | 重连间隔（毫秒） |
+
+> 超时/重连/调度/重试配置继承自 `DeviceCommSettings`（默认 `ReceiveTimeoutMs=5000`、`ReceiveIdleTimeoutMs=50`，蓝牙链路建议将超时设为 10000 以上、`MaxConnectRetries` 设为 2-3）。
 
 ### `DeviceException`
 

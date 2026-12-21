@@ -219,6 +219,21 @@ namespace DeviceLink.DataLink
             }
         }
 
+        /// <inheritdoc/>
+        public async Task ClearReceiveBufferAsync(CancellationToken ct = default)
+        {
+            await _semaphore.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (_transport.IsOpen)
+                    await _transport.ClearReceiveBufferAsync(ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                _semaphore.Release();
+            }
+        }
+
         /// <summary>
         /// 原始帧接收循环：定界规则由调用方提供，链路层只负责读字节与超时。
         /// </summary>
@@ -259,9 +274,29 @@ namespace DeviceLink.DataLink
 
                     if (options.TryParse != null)
                     {
-                        int frameLength = options.TryParse(accumulated.ToArray());
-                        if (frameLength > 0 && frameLength <= accumulated.Count)
-                            return accumulated.GetRange(0, frameLength).ToArray();
+                        while (accumulated.Count > 0)
+                        {
+                            int frameLength = options.TryParse(accumulated.ToArray());
+                            if (frameLength <= 0 || frameLength > accumulated.Count)
+                                break;
+
+                            var candidate = accumulated.GetRange(0, frameLength).ToArray();
+                            if (options.AcceptFrame == null || options.AcceptFrame(candidate))
+                                return candidate;
+
+                            _logger.LogDebug(
+                                "[{DataLink}] 丢弃不属于本请求的完整帧 ({Bytes} bytes)，继续等待",
+                                Name, candidate.Length);
+                            accumulated.RemoveRange(0, frameLength);
+
+                            if (accumulated.Count == 0)
+                            {
+                                hasReceivedData = false;
+                                firstTimer.Restart();
+                                idleTimer.Restart();
+                                break;
+                            }
+                        }
                     }
                 }
                 else if (options.PollIntervalMs > 0)

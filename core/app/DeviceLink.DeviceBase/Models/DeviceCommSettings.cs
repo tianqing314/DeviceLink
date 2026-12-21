@@ -30,6 +30,43 @@ namespace DeviceLink.DeviceBase
         public RetryOptions RetryOptions { get; set; } = new RetryOptions();
 
         /// <summary>
+        /// 数据链路层配置（接收超时、空闲超时、轮询间隔、累积上限）。
+        /// 各传输配置只维护这一个实例，避免同一参数在多处重复定义而默认值漂移。
+        /// </summary>
+        public DataLinkOptions DataLinkOptions { get; set; } = new DataLinkOptions();
+
+        /// <summary>接收超时时间（毫秒），转发到 <see cref="DataLinkOptions.ReceiveTimeoutMs"/>。</summary>
+        public int ReceiveTimeoutMs
+        {
+            get => DataLinkOptions.ReceiveTimeoutMs;
+            set => DataLinkOptions.ReceiveTimeoutMs = value;
+        }
+
+        /// <summary>接收空闲超时时间（毫秒），转发到 <see cref="DataLinkOptions.ReceiveIdleTimeoutMs"/>。</summary>
+        public int ReceiveIdleTimeoutMs
+        {
+            get => DataLinkOptions.ReceiveIdleTimeoutMs;
+            set => DataLinkOptions.ReceiveIdleTimeoutMs = value;
+        }
+
+        /// <summary>
+        /// 连接失败/断开时的最大重连重发次数，转发到 <see cref="RequestSchedulerOptions"/>。
+        /// 只有"请求确定未送达"时才会重发，读超时不会重发。
+        /// </summary>
+        public int MaxConnectRetries
+        {
+            get => RequestSchedulerOptions.MaxConnectRetries;
+            set => RequestSchedulerOptions.MaxConnectRetries = value;
+        }
+
+        /// <summary>重连间隔（毫秒），转发到 <see cref="RequestSchedulerOptions"/>。</summary>
+        public int ReconnectDelayMs
+        {
+            get => RequestSchedulerOptions.ReconnectDelayMs;
+            set => RequestSchedulerOptions.ReconnectDelayMs = value;
+        }
+
+        /// <summary>
         /// 日志工厂（可选）。设置后 L2/L5 的收发日志才会真正输出。
         /// </summary>
         public ILoggerFactory? LoggerFactory { get; set; }
@@ -52,26 +89,26 @@ namespace DeviceLink.DeviceBase
         }
 
         /// <summary>
-        /// 统一的管道组装逻辑：帧策略优先用显式的，其次按协议推导，最后才用配置里的分隔符兜底。
+        /// 统一的管道组装逻辑：数据链路配置统一取 <see cref="DataLinkOptions"/>；
+        /// 帧策略优先用显式的，其次按协议推导，最后才用配置里的分隔符兜底。
         /// </summary>
         protected CommunicationPipeline BuildPipeline(
             IPhysicalTransport transport,
             IProtocolCodec codec,
             IFrameStrategy? frameStrategy,
-            byte[]? fallbackDelimiter,
-            DataLinkOptions dataLinkOptions)
+            byte[]? fallbackDelimiter)
         {
             var builder = new CommunicationPipelineBuilder()
                 .UseTransport(transport)
                 .UseProtocol(codec)
-                .UseDataLinkOptions(dataLinkOptions)
+                .UseDataLinkOptions(DataLinkOptions)
                 .UseRequestSchedulerOptions(RequestSchedulerOptions);
 
             if (frameStrategy != null)
             {
                 builder.UseDataLink(frameStrategy);
             }
-            else if (fallbackDelimiter != null &&
+            else if (fallbackDelimiter != null && fallbackDelimiter.Length > 0 &&
                      !ProtocolRegistry.IsRegistered(codec) &&
                      codec is not IFramedProtocol)
             {
@@ -138,42 +175,13 @@ namespace DeviceLink.DeviceBase
         public bool RtsEnable { get; set; }
 
         /// <summary>
-        /// 接收超时时间（毫秒），默认 10000ms
-        /// </summary>
-        public int ReceiveTimeoutMs { get; set; } = 10 * 1000;
-
-        /// <summary>
-        /// 接收空闲超时时间（毫秒），默认 100ms
-        /// 连续无数据到达视为帧结束
-        /// </summary>
-        public int ReceiveIdleTimeoutMs { get; set; } = 100;
-
-        /// <summary>
-        /// 连接失败/断开时的最大重连重发次数，默认 0（不重连）。
-        ///
-        /// 注意语义：只有"请求确定未送达"时才会重发。
-        /// 超时（请求已发出但没有响应）<b>不会</b>重发，避免写类命令被执行两次。
-        /// </summary>
-        public int MaxConnectRetries
-        {
-            get => RequestSchedulerOptions.MaxConnectRetries;
-            set => RequestSchedulerOptions.MaxConnectRetries = value;
-        }
-
-        /// <summary>
-        /// 重连间隔（毫秒），默认 300ms
-        /// </summary>
-        public int ReconnectDelayMs
-        {
-            get => RequestSchedulerOptions.ReconnectDelayMs;
-            set => RequestSchedulerOptions.ReconnectDelayMs = value;
-        }
-
-        /// <summary>
         /// 初始化串口通信配置
         /// </summary>
         public SerialPortSettings()
         {
+            // 保持串口配置的历史默认值（基类 DataLinkOptions 默认为 5000/50）
+            DataLinkOptions.ReceiveTimeoutMs = 10 * 1000;
+            DataLinkOptions.ReceiveIdleTimeoutMs = 100;
         }
 
         /// <summary>
@@ -194,6 +202,7 @@ namespace DeviceLink.DeviceBase
             Parity parity = Parity.None,
             RequestSchedulerOptions? requestSchedulerOptions = null,
             RetryOptions? retryOptions = null)
+            : this()
         {
             PortName = portName ?? throw new ArgumentNullException(nameof(portName));
             BaudRate = baudRate;
@@ -234,15 +243,9 @@ namespace DeviceLink.DeviceBase
         /// <returns>通信管道</returns>
         protected internal override CommunicationPipeline CreatePipeline(IProtocolCodec codec)
         {
-            var dataLinkOptions = new DataLinkOptions
-            {
-                ReceiveTimeoutMs = ReceiveTimeoutMs,
-                ReceiveIdleTimeoutMs = ReceiveIdleTimeoutMs
-            };
-
             return BuildPipeline(
                 new SerialPortTransport(PortName, BaudRate, DataBits, StopBits, Parity, DtrEnable, RtsEnable),
-                codec, FrameStrategy, Delimiter, dataLinkOptions);
+                codec, FrameStrategy, Delimiter);
         }
     }
 
@@ -265,16 +268,6 @@ namespace DeviceLink.DeviceBase
         /// 连接超时时间（毫秒）
         /// </summary>
         public int ConnectTimeoutMs { get; set; } = 5000;
-
-        /// <summary>
-        /// 接收超时时间（毫秒）
-        /// </summary>
-        public int ReceiveTimeoutMs { get; set; } = 5000;
-
-        /// <summary>
-        /// 接收空闲超时时间（毫秒）
-        /// </summary>
-        public int ReceiveIdleTimeoutMs { get; set; } = 50;
 
         /// <summary>
         /// 帧分隔符（仅在协议未登记且未实现 IFramedProtocol 时作为兜底）
@@ -337,15 +330,9 @@ namespace DeviceLink.DeviceBase
         /// <returns>通信管道</returns>
         protected internal override CommunicationPipeline CreatePipeline(IProtocolCodec codec)
         {
-            var dataLinkOptions = new DataLinkOptions
-            {
-                ReceiveTimeoutMs = ReceiveTimeoutMs,
-                ReceiveIdleTimeoutMs = ReceiveIdleTimeoutMs
-            };
-
             return BuildPipeline(
                 new TcpTransport(IpAddress.ToString(), Port, ConnectTimeoutMs),
-                codec, FrameStrategy, Delimiter, dataLinkOptions);
+                codec, FrameStrategy, Delimiter);
         }
     }
 

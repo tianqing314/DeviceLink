@@ -8,7 +8,6 @@ using DeviceLink.Pipeline;
 using DeviceLink.Protocol;
 using DeviceLink.Session;
 using DeviceLink.Transport;
-using Microsoft.Extensions.Logging;
 using System.IO.Ports;
 using DeviceLink.Requests;
 
@@ -36,7 +35,8 @@ namespace DeviceLink.DeviceBase
     ///
     /// <b>帧策略不再由本类决定</b>：过去这里用 <c>switch (codec)</c> 硬编码映射，
     /// 漏映射就静默退化成"分隔符 \0"，SCPI 与 Modbus TCP 都因此长期工作在错误的帧策略上。
-    /// 现在统一交给 <see cref="ProtocolRegistry"/>，并允许子类用 <see cref="CreatePipeline"/> 完全接管。
+    /// 现在统一交给 <see cref="ProtocolRegistry"/>；需要完全接管装配时使用
+    /// <see cref="DeviceCommSettings"/>（重写 <c>CreatePipeline</c>）或直接注入管道。
     /// </summary>
     public abstract class DeviceBase : IDisposable, IAsyncDisposable
     {
@@ -91,12 +91,17 @@ namespace DeviceLink.DeviceBase
 
         /// <summary>
         /// 初始化设备基类（基础构造函数，直接注入请求通道）
-        /// 适用于测试、MQTT 等场景，不需要完整物理/链路层
+        /// 适用于测试、MQTT 等场景，不需要完整物理/链路层。
+        /// 显式注入请求通道时框架不会创建 <see cref="RequestScheduler"/>。
         /// </summary>
         /// <param name="requestChannel">请求通道</param>
         /// <param name="codec">协议编解码器</param>
         protected DeviceBase(IRequestChannel requestChannel, IProtocolCodec codec)
-            : this(CreatePipeline(null, null, null, null, requestChannel, codec), codec)
+            : this(new CommunicationPipelineBuilder()
+                    .UseRequestChannel(requestChannel ?? throw new ArgumentNullException(nameof(requestChannel)))
+                    .UseProtocol(codec ?? throw new ArgumentNullException(nameof(codec)))
+                    .Build(),
+                codec)
         {
         }
 
@@ -116,7 +121,9 @@ namespace DeviceLink.DeviceBase
             StopBits stopBits,
             Parity parity,
             IProtocolCodec codec)
-            : this(portName, baudRate, dataBits, stopBits, parity, codec, (byte[]?)null)
+            : this(CreateSerialSettings(portName, baudRate, dataBits, stopBits, parity,
+                    frameStrategy: null, delimiter: null, dataLinkOptions: null),
+                codec)
         {
         }
 
@@ -141,10 +148,8 @@ namespace DeviceLink.DeviceBase
             IProtocolCodec codec,
             IFrameStrategy frameStrategy,
             DataLinkOptions? dataLinkOptions = null)
-            : this(CreatePipeline(
-                    new SerialPortTransport(portName, baudRate, dataBits, stopBits, parity,
-                        dtrEnable: true, rtsEnable: true),
-                    frameStrategy, dataLinkOptions, null, null, codec),
+            : this(CreateSerialSettings(portName, baudRate, dataBits, stopBits, parity,
+                    frameStrategy, delimiter: null, dataLinkOptions),
                 codec)
         {
         }
@@ -169,10 +174,8 @@ namespace DeviceLink.DeviceBase
             IProtocolCodec codec,
             byte[]? delimiter,
             DataLinkOptions? dataLinkOptions = null)
-            : this(CreatePipeline(
-                    new SerialPortTransport(portName, baudRate, dataBits, stopBits, parity,
-                        dtrEnable: true, rtsEnable: true),
-                    ResolveFallbackFrameStrategy(codec, delimiter), dataLinkOptions, null, null, codec),
+            : this(CreateSerialSettings(portName, baudRate, dataBits, stopBits, parity,
+                    frameStrategy: null, delimiter, dataLinkOptions),
                 codec)
         {
         }
@@ -205,10 +208,7 @@ namespace DeviceLink.DeviceBase
         /// <param name="port">端口号</param>
         /// <param name="codec">协议编解码器</param>
         protected DeviceBase(IPAddress ipAddress, int port, IProtocolCodec codec)
-            : this(CreatePipeline(
-                    new TcpTransport(ipAddress.ToString(), port),
-                    null, null, null, null, codec),
-                codec)
+            : this(CreateTcpSettings(ipAddress, port, frameStrategy: null), codec)
         {
         }
 
@@ -220,10 +220,7 @@ namespace DeviceLink.DeviceBase
         /// <param name="codec">协议编解码器</param>
         /// <param name="frameStrategy">帧策略（如 ModbusRtuFrameStrategy）</param>
         protected DeviceBase(IPAddress ipAddress, int port, IProtocolCodec codec, IFrameStrategy frameStrategy)
-            : this(CreatePipeline(
-                    new TcpTransport(ipAddress.ToString(), port),
-                    frameStrategy, null, null, null, codec),
-                codec)
+            : this(CreateTcpSettings(ipAddress, port, frameStrategy), codec)
         {
         }
 
@@ -234,9 +231,10 @@ namespace DeviceLink.DeviceBase
         /// <param name="codec">协议编解码器</param>
         protected DeviceBase(BluetoothOptions bluetoothOptions, IProtocolCodec codec)
             : this(new BluetoothSettings
-            {
-                BluetoothOptions = bluetoothOptions ?? throw new ArgumentNullException(nameof(bluetoothOptions))
-            }.CreatePipeline(codec), codec)
+                {
+                    BluetoothOptions = bluetoothOptions ?? throw new ArgumentNullException(nameof(bluetoothOptions))
+                },
+                codec)
         {
         }
 
@@ -266,40 +264,40 @@ namespace DeviceLink.DeviceBase
         // ───────────────────────── 装配辅助 ─────────────────────────
 
         /// <summary>
-        /// 统一的管道装配入口，消除 11 个构造函数里各写一遍的样板。
+        /// 旧串口构造统一转成 <see cref="SerialPortSettings"/>：保持历史行为
+        /// （DTR/RTS 启用、链路超时用 DataLinkOptions 默认值），并让装配只走配置类这一条路径。
         /// </summary>
-        private static CommunicationPipeline CreatePipeline(
-            IPhysicalTransport? transport,
+        private static SerialPortSettings CreateSerialSettings(
+            string portName,
+            int baudRate,
+            int dataBits,
+            StopBits stopBits,
+            Parity parity,
             IFrameStrategy? frameStrategy,
-            DataLinkOptions? dataLinkOptions,
-            RequestSchedulerOptions? requestSchedulerOptions,
-            IRequestChannel? requestChannel,
-            IProtocolCodec codec,
-            ILoggerFactory? loggerFactory = null)
+            byte[]? delimiter,
+            DataLinkOptions? dataLinkOptions)
         {
-            var builder = new CommunicationPipelineBuilder();
-
-            if (transport != null) builder.UseTransport(transport);
-            if (frameStrategy != null) builder.UseDataLink(frameStrategy, dataLinkOptions);
-            else if (dataLinkOptions != null) builder.UseDataLinkOptions(dataLinkOptions);
-
-            if (requestChannel != null) builder.UseRequestChannel(requestChannel);
-            if (requestSchedulerOptions != null) builder.UseRequestSchedulerOptions(requestSchedulerOptions);
-            if (loggerFactory != null) builder.UseLoggerFactory(loggerFactory);
-
-            return builder.UseProtocol(codec).Build();
+            return new SerialPortSettings(portName, baudRate, dataBits, stopBits, parity)
+            {
+                DtrEnable = true,
+                RtsEnable = true,
+                FrameStrategy = frameStrategy,
+                // 未显式给分隔符时为空数组：交给协议推导或直接报错，不退回 {0} 分隔符
+                Delimiter = delimiter ?? Array.Empty<byte>(),
+                DataLinkOptions = dataLinkOptions ?? new DataLinkOptions()
+            };
         }
 
         /// <summary>
-        /// 显式分隔符只在"协议未登记且不自带终止符"时使用，否则交给协议推导。
+        /// 旧 TCP 构造统一转成 <see cref="TcpSettings"/>：未指定帧策略时交给协议推导。
         /// </summary>
-        private static IFrameStrategy? ResolveFallbackFrameStrategy(IProtocolCodec codec, byte[]? delimiter)
+        private static TcpSettings CreateTcpSettings(IPAddress ipAddress, int port, IFrameStrategy? frameStrategy)
         {
-            if (delimiter == null) return null;
-            if (ProtocolRegistry.IsRegistered(codec)) return null;
-            if (codec is IFramedProtocol) return null;
-
-            return new DelimiterFrameStrategy(delimiter);
+            return new TcpSettings(ipAddress ?? throw new ArgumentNullException(nameof(ipAddress)), port)
+            {
+                FrameStrategy = frameStrategy,
+                Delimiter = Array.Empty<byte>()
+            };
         }
 
         private static DeviceCommSettings ApplyFrameStrategy(

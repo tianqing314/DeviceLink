@@ -33,12 +33,11 @@ namespace DeviceLink.Tests.PS02
         [Fact]
         public void BuildFrame_ShouldHaveCorrectTotalLength()
         {
-            var data = new byte[] { 0x01, 0x03, 0x00, 0x02, 0x00, 0x02 }; // 6 bytes Modbus
+            var data = new byte[] { 0x01, 0x03, 0x00, 0x02, 0x00, 0x02 }; // 6 bytes 载荷
             var frame = _strategy.BuildFrame(data);
 
-            // Modbus CRC16 added: 6 + 2 = 8 bytes
-            // CPPI V3: 14 (header+CRC8) + 8 (data) + 2 (CRC16) = 24 bytes
-            Assert.Equal(24, frame.Length);
+            // 纯 CPPI V3 封装：14 (header+CRC8) + 6 (data) + 2 (CRC16) = 22 bytes
+            Assert.Equal(22, frame.Length);
         }
 
         [Fact]
@@ -88,14 +87,14 @@ namespace DeviceLink.Tests.PS02
         }
 
         [Fact]
-        public void BuildFrame_DataLength_ShouldMatchModbusWithCRC()
+        public void BuildFrame_DataLength_ShouldMatchPayload()
         {
             var data = new byte[] { 0x01, 0x03, 0x00, 0x02, 0x00, 0x02 }; // 6 bytes
             var frame = _strategy.BuildFrame(data);
 
-            // 数据长度 = Modbus数据(6) + Modbus CRC(2) = 8 bytes (小端: 08 00)
+            // 纯 CPPI V3 封装不追加 Modbus CRC，数据长度 = 载荷长度 6 (小端: 06 00)
             ushort dataLen = (ushort)(frame[11] | (frame[12] << 8));
-            Assert.Equal(8, dataLen);
+            Assert.Equal(6, dataLen);
         }
 
         [Fact]

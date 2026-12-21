@@ -20,18 +20,19 @@ public enum DebugCurrentOutput : ushort
 
 /// <summary>
 /// 调试模式电压输出档位（寄存器 0x8003 的 DAC 值，大端存储）
+/// DAC 换算：2V5REF（2.5V 基准）× GAIN=5 → 满量程 12.5V，DAC = V / 12.5 * 65535。
 /// </summary>
 public enum DebugVoltageOutput : ushort
 {
     /// <summary>
-    /// 0.5V 电压输出（DAC = 0x0666，指令字节 06 66）
+    /// 0.5V 电压输出（DAC = 0x0A3D，指令字节 0A 3D）
     /// </summary>
-    Voltage0_5V = 0x0666,
+    Voltage0_5V = 0x0A3D,
 
     /// <summary>
-    /// 10V 电压输出（DAC = 0x7FFF，满量程，指令字节 7F FF）
+    /// 10V 电压输出（DAC = 0xCCCC，指令字节 CC CC；满量程 12.5V 的 80%）
     /// </summary>
-    Voltage10V = 0x7FFF
+    Voltage10V = 0xCCCC
 }
 
 /// <summary>

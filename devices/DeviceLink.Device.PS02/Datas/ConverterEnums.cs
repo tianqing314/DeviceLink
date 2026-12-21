@@ -42,7 +42,17 @@ public enum ConverterErrorCode : byte
     /// <summary>
     /// 参数错误
     /// </summary>
-    ParameterError = 107
+    ParameterError = 107,
+    /// <summary>
+    /// Modbus 转发失败：下游模块无应答/应答丢失
+    /// （文档未定义，现场实测：读模块 SN 时转接板单独回传 1 字节 0x6E=110）
+    /// </summary>
+    ModbusForwardNoResponse = 110,
+    /// <summary>
+    /// Modbus 转发失败：下游模块应答异常（数据格式/长度不符）
+    /// （文档未定义，现场实测：读 AD 码时转接板单独回传 1 字节 0x70=112）
+    /// </summary>
+    ModbusForwardBadResponse = 112
 }
 
 /// <summary>

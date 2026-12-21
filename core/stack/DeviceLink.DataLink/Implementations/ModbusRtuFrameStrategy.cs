@@ -9,9 +9,9 @@ namespace DeviceLink.DataLink
     ///
     /// 定界规则（这是本策略的核心，不是"试一试"）：
     /// · 异常响应：功能码最高位为 1，整帧固定 <b>5</b> 字节；
-    /// · 读类响应（0x01~0x04、0x0C、0x11、0x14、0x15、0x17）：第 3 字节为字节数，
+    /// · 读类响应（0x01~0x04、0x0C、0x11、0x14、0x15、0x17、0x28）：第 3 字节为字节数，
     ///   整帧 = 3 + 字节数 + 2；
-    /// · 写类响应（0x05、0x06、0x0F、0x10、0x16）：整帧固定 <b>8</b> 字节；
+    /// · 写类响应（0x05、0x06、0x0F、0x10、0x16、0x29）：整帧固定 <b>8</b> 字节；
     /// · 0x0B（通信事件计数器）：整帧固定 <b>7</b> 字节。
     ///
     /// 为什么不再用"枚举长度试 CRC"：
@@ -50,7 +50,7 @@ namespace DeviceLink.DataLink
             if (data.Length < 2)
                 throw new ArgumentException("Modbus RTU 数据至少需要包含设备地址和功能码");
 
-            ushort crc = CalculateCrc16(data, data.Length);
+            ushort crc = ModbusCrc16.Compute(data, 0, data.Length);
 
             var frame = new byte[data.Length + 2];
             Array.Copy(data, 0, frame, 0, data.Length);
@@ -134,6 +134,7 @@ namespace DeviceLink.DataLink
                 case 0x14: // 读文件记录
                 case 0x15: // 写文件记录
                 case 0x17: // 读写多个寄存器
+                case 0x28: // PS02 自定义 F40：读寄存器（响应第 3 字节为后续字节数）
                     if (buffer.Length - start < 3) return false;
                     length = 3 + buffer[start + 2] + 2;
                     return length >= MinFrameLength && length <= MaxFrameLength;
@@ -144,6 +145,7 @@ namespace DeviceLink.DataLink
                 case 0x0F: // 写多个线圈
                 case 0x10: // 写多个寄存器
                 case 0x16: // 掩码写寄存器
+                case 0x29: // PS02 自定义 F41：写寄存器（响应回显地址+数量共 6 字节）
                     length = 8;
                     return true;
 
@@ -163,7 +165,7 @@ namespace DeviceLink.DataLink
 
             int crcPos = start + totalLength - 2;
             ushort received = (ushort)(buffer[crcPos] | (buffer[crcPos + 1] << 8));
-            ushort calculated = CalculateCrc16(buffer, start, totalLength - 2);
+            ushort calculated = ModbusCrc16.Compute(buffer, start, totalLength - 2);
             return received == calculated;
         }
 
@@ -173,35 +175,6 @@ namespace DeviceLink.DataLink
             var payload = new byte[totalLength - 2];
             Array.Copy(buffer, start, payload, 0, payload.Length);
             return payload;
-        }
-
-        /// <summary>计算 Modbus CRC16（多项式 0xA001，初值 0xFFFF）。</summary>
-        private static ushort CalculateCrc16(byte[] data, int length) => CalculateCrc16(data, 0, length);
-
-        /// <summary>计算指定区间内的 Modbus CRC16（多项式 0xA001，初值 0xFFFF）。</summary>
-        private static ushort CalculateCrc16(byte[] data, int start, int length)
-        {
-            ushort crc = 0xFFFF;
-
-            for (int i = start; i < start + length; i++)
-            {
-                crc ^= data[i];
-
-                for (int j = 0; j < 8; j++)
-                {
-                    if ((crc & 0x0001) != 0)
-                    {
-                        crc >>= 1;
-                        crc ^= 0xA001;
-                    }
-                    else
-                    {
-                        crc >>= 1;
-                    }
-                }
-            }
-
-            return crc;
         }
     }
 }

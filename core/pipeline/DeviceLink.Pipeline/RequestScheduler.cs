@@ -100,9 +100,12 @@ namespace DeviceLink.Pipeline
             await _gate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                int maxAttempts = _options.MaxConnectRetries < 0 ? 0 : _options.MaxConnectRetries;
+                // 注意：这个循环不是应用层重试（统一由 DeviceBase.RetryOptions 负责），
+                // 而是连接生命周期管理的一部分——仅在"请求确定未送达"时先重连再重发，
+                // 允许的重试次数即 MaxConnectRetries（默认 0，即不重连重发）。
+                int maxAttempts = (_options.MaxConnectRetries < 0 ? 0 : _options.MaxConnectRetries) + 1;
 
-                for (int attempt = 0; ; attempt++)
+                for (int attempt = 1; attempt <= maxAttempts; attempt++)
                 {
                     try
                     {
@@ -119,9 +122,10 @@ namespace DeviceLink.Pipeline
                     catch (Exception ex)
                     {
                         _logger.LogDebug(ex,
-                            "[{Scheduler}] 请求失败（第 {Attempt} 次）: {Error}", Name, attempt + 1, ex.Message);
+                            "[{Scheduler}] 请求失败（第 {Attempt}/{MaxAttempts} 次）: {Error}",
+                            Name, attempt, maxAttempts, ex.Message);
 
-                        // 安全重试的唯一判据：下层用异常类型明确告知"请求确定未送达"。
+                        // 安全重发的唯一判据：下层用异常类型明确告知"请求确定未送达"。
                         // 不再靠 !IsOpen 事后推断 —— 那个信号在写失败、半关闭等场景会漏判。
                         if (IsRequestNotDelivered(ex) && attempt < maxAttempts)
                         {
@@ -136,6 +140,9 @@ namespace DeviceLink.Pipeline
                         throw MapException(ex);
                     }
                 }
+
+                // 循环内必然 return 或 throw，此处仅为编译器可达性检查
+                throw new InvalidOperationException("请求调度器未返回响应");
             }
             finally
             {

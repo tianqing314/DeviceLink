@@ -16,6 +16,9 @@ namespace DeviceLink.DataLink
     /// 多字节数据采用小端模式。
     /// CRC8 计算范围：帧头～数据长度（共13字节），多项式 0x07，初始值 0x00。
     /// CRC16 计算范围：数据内容（N字节），CRC16-CCITT-FALSE（多项式 0x1021，初始值 0xFFFF，不反射）。
+    /// 
+    /// 本类只做 CPPI V3 自身封装，数据区按不透明字节处理；
+    /// 若载荷是 Modbus RTU，Modbus CRC16 的追加/剥离由 <see cref="ModbusOverCpplV3FrameStrategy"/> 负责。
     /// </summary>
     public class CpplV3FrameStrategy : IFrameStrategy
     {
@@ -83,24 +86,8 @@ namespace DeviceLink.DataLink
             if (data == null)
                 throw new ArgumentNullException(nameof(data));
 
-            // data = Modbus 命令（不含CRC），需要先添加 Modbus CRC16
-            byte[] modbusFrame;
-            if (data.Length >= 2)
-            {
-                // 检查是否已经包含 Modbus CRC（通过检查最后2字节是否为有效CRC）
-                // 简单起见：如果调用方传入的数据不含CRC，我们添加
-                ushort calcCrc = CalculateModbusCrc16(data, data.Length);
-                modbusFrame = new byte[data.Length + 2];
-                Array.Copy(data, 0, modbusFrame, 0, data.Length);
-                modbusFrame[data.Length] = (byte)(calcCrc & 0xFF);
-                modbusFrame[data.Length + 1] = (byte)((calcCrc >> 8) & 0xFF);
-            }
-            else
-            {
-                modbusFrame = data;
-            }
-
-            return BuildRawFrame(_sendFunctionCode, modbusFrame);
+            // 纯 CPPI V3 封装：数据区原样写入，不追加任何上层协议校验
+            return BuildRawFrame(_sendFunctionCode, data);
         }
 
         /// <summary>
@@ -168,75 +155,8 @@ namespace DeviceLink.DataLink
         /// <inheritdoc/>
         public bool TryParseFrame(byte[] accumulated, out int frameLength, out byte[] frameData)
         {
-            frameLength = 0;
-            frameData = Array.Empty<byte>();
-
-            if (accumulated == null || accumulated.Length < MinFrameSize)
-                return false;
-
-            // 查找帧头 0x55
-            int headerPos = -1;
-            for (int i = 0; i <= accumulated.Length - MinFrameSize; i++)
-            {
-                if (accumulated[i] == FrameHeader)
-                {
-                    headerPos = i;
-                    break;
-                }
-            }
-
-            if (headerPos < 0)
-                return false;
-
-            // 检查是否有足够的头部数据
-            if (accumulated.Length < headerPos + HeaderSize)
-                return false;
-
-            // 解析数据长度（小端）
-            ushort dataLen = (ushort)(accumulated[headerPos + 11] | (accumulated[headerPos + 12] << 8));
-
-            // 计算完整帧长度
-            int totalFrameLen = HeaderSize + Crc8Size + dataLen + Crc16Size;
-
-            // 检查是否有足够的数据
-            if (accumulated.Length < headerPos + totalFrameLen)
-                return false;
-
-            // 验证头部 CRC8
-            byte receivedCrc8 = accumulated[headerPos + HeaderSize];
-            byte calculatedCrc8 = CalculateCrc8(accumulated, Crc8Length, headerPos);
-            if (receivedCrc8 != calculatedCrc8)
-                return false;
-
-            // 验证数据 CRC16
-            if (dataLen > 0)
-            {
-                int dataStart = headerPos + HeaderSize + Crc8Size;
-                ushort receivedCrc16 = (ushort)(accumulated[headerPos + totalFrameLen - 2]
-                    | (accumulated[headerPos + totalFrameLen - 1] << 8));
-                ushort calculatedCrc16 = CalculateCrc16(accumulated, dataStart, dataLen);
-                if (receivedCrc16 != calculatedCrc16)
-                    return false;
-            }
-
-            // 提取数据内容（Modbus 响应，含CRC）
-            frameLength = headerPos + totalFrameLen;
-
-            if (dataLen > 2)
-            {
-                // 去掉 Modbus CRC16，返回不含CRC的Modbus数据
-                int dataStart = headerPos + HeaderSize + Crc8Size;
-                frameData = new byte[dataLen - 2];
-                Array.Copy(accumulated, dataStart, frameData, 0, dataLen - 2);
-            }
-            else if (dataLen > 0)
-            {
-                int dataStart = headerPos + HeaderSize + Crc8Size;
-                frameData = new byte[dataLen];
-                Array.Copy(accumulated, dataStart, frameData, 0, dataLen);
-            }
-
-            return true;
+            // 纯 CPPI V3 解析：返回完整数据区（不做任何上层协议字节的剥离）
+            return TryParseRawFrame(accumulated, out frameLength, out frameData);
         }
 
         /// <summary>
@@ -354,31 +274,6 @@ namespace DeviceLink.DataLink
                     else
                     {
                         crc = (ushort)(crc << 1);
-                    }
-                }
-            }
-            return crc;
-        }
-
-        /// <summary>
-        /// 计算 Modbus CRC16（多项式 0xA001）
-        /// </summary>
-        private static ushort CalculateModbusCrc16(byte[] data, int length)
-        {
-            ushort crc = 0xFFFF;
-            for (int i = 0; i < length; i++)
-            {
-                crc ^= data[i];
-                for (int j = 0; j < 8; j++)
-                {
-                    if ((crc & 0x0001) != 0)
-                    {
-                        crc >>= 1;
-                        crc ^= 0xA001;
-                    }
-                    else
-                    {
-                        crc >>= 1;
                     }
                 }
             }

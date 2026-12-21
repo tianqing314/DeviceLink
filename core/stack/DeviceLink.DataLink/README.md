@@ -182,7 +182,7 @@ CPPI V3 帧策略（多板卡通信协议 V3.1）：
 - **CRC8**: 计算范围帧头～数据长度（共 13 字节），多项式 0x07，初始值 0x00
 - **CRC16**: 计算范围数据内容，CRC16-CCITT-FALSE（多项式 0x1021，初始值 0xFFFF，不反射）
 - **默认参数**: 目标地址 `26 01 00`（转换板），源地址 `36 22 11`（PC），发送功能码 0x0400，响应功能码 0x4900，初始流水号 0x10
-- **自动处理**: `BuildFrame` 自动为 Modbus 命令添加 Modbus CRC16；`TryParseFrame` 解析后自动剥离 Modbus CRC
+- **自动处理**: 本类只做 CPPI V3 自身封装，数据区按不透明字节处理（不追加/剥离 Modbus CRC）；Modbus RTU over CPPI V3 请使用 `ModbusOverCpplV3FrameStrategy`
 
 **构造方式**:
 
@@ -212,7 +212,24 @@ if (strategy.TryParseRawFrame(accumulated, out int frameLength, out byte[] frame
 **适用场景详解**:
 - 多板卡背板通信（V3.1 协议）
 - 转接板指令通信（非 Modbus）
-- Modbus-over-CPPI 网关场景
+- Modbus-over-CPPI 网关场景（需搭配 `ModbusOverCpplV3FrameStrategy`）
+
+#### `ModbusOverCpplV3FrameStrategy`
+
+Modbus RTU over CPPI V3 组合帧策略，职责拆分：
+
+- **Modbus RTU 载荷的 CRC16 追加/剥离**由本组合策略负责（Modbus 协议职责）；
+- **CPPI V3 帧头、CRC8、数据 CRC16** 由内层 `CpplV3FrameStrategy` 负责；
+- `BuildFrame` 先追加 Modbus CRC16（低字节在前）再封装 CPPI V3；
+- `TryParseFrame` 解析 CPPI V3 后剥离末尾 2 字节 Modbus CRC，返回 Modbus 数据（保留转接板可能附加的 0x00 前缀，由设备解析层归一化）。
+
+```csharp
+var strategy = new ModbusOverCpplV3FrameStrategy(new CpplV3FrameStrategy(
+    targetAddress: new byte[] { 0x23, 0x01, 0x00 },
+    sourceAddress: new byte[] { 0x36, 0x22, 0x11 }));
+```
+
+`ModbusCrc16` 工具类提供 `Compute` / `Append` / `TryVerifyAndStrip`，`ModbusRtuFrameStrategy` 也复用它。
 
 ### 配置选项
 

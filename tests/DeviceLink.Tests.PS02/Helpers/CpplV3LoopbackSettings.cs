@@ -9,7 +9,7 @@ namespace DeviceLink.Tests.PS02.Helpers
     /// <summary>
     /// CPPI V3 回环通信配置 —— 用于 PS02 单元测试。
     ///
-    /// 使用 CpplV3FrameStrategy 替代 DelimiterFrameStrategy，
+    /// 使用 ModbusOverCpplV3FrameStrategy（CPPI V3 承载 Modbus RTU）替代 DelimiterFrameStrategy，
     /// 模拟 PC → CPPI V3 → 转换板 → Modbus RTU → PS02 的完整通信链路。
     ///
     /// 使用方式：
@@ -25,17 +25,26 @@ namespace DeviceLink.Tests.PS02.Helpers
         public LoopbackTransport Transport { get; }
 
         /// <summary>
-        /// CPPI V3 帧策略实例（可在外部访问以验证帧数据）
+        /// 帧策略实例（默认 Modbus over CPPI V3；可传入 ModbusRtuFrameStrategy 测试纯 Modbus 模式）
         /// </summary>
-        public CpplV3FrameStrategy FrameStrategy { get; }
+        public IFrameStrategy FrameStrategy { get; }
 
         /// <summary>
         /// 初始化 CPPI V3 回环通信配置
         /// </summary>
         public CpplV3LoopbackSettings()
+            : this(new ModbusOverCpplV3FrameStrategy())
+        {
+        }
+
+        /// <summary>
+        /// 使用指定帧策略初始化回环通信配置
+        /// </summary>
+        /// <param name="frameStrategy">帧策略（如 ModbusOverCpplV3FrameStrategy / ModbusRtuFrameStrategy）</param>
+        public CpplV3LoopbackSettings(IFrameStrategy frameStrategy)
         {
             Transport = new LoopbackTransport();
-            FrameStrategy = new CpplV3FrameStrategy();
+            FrameStrategy = frameStrategy ?? throw new System.ArgumentNullException(nameof(frameStrategy));
         }
 
         /// <summary>

@@ -182,7 +182,7 @@ public class UMC1200 : DeviceBase.DeviceBase
     public async Task<ushort> ReadRegisterAsync(ushort registerAddress, CancellationToken ct = default)
     {
         return await SendForResultAsync(
-            Command.Read($"3.{registerAddress}.1"),
+            Command.Read(0x03, registerAddress, 1),
             raw =>
             {
                 var registers = _codec.ExtractRegisters(raw);
@@ -209,7 +209,7 @@ public class UMC1200 : DeviceBase.DeviceBase
     public async Task<ushort[]> ReadRegistersAsync(ushort startAddress, ushort count, CancellationToken ct = default)
     {
         return await SendForResultAsync(
-            Command.Read($"3.{startAddress}.{count}"),
+            Command.Read(0x03, startAddress, count),
             raw => _codec.ExtractRegisters(raw),
             ct);
     }
@@ -228,7 +228,7 @@ public class UMC1200 : DeviceBase.DeviceBase
     /// </param>
     public async Task WriteRegisterAsync(ushort registerAddress, ushort value, CancellationToken ct = default)
     {
-        await SendNonQueryAsync(Command.Write($"6.{registerAddress}", value.ToString()), ct);
+        await SendNonQueryAsync(Command.Write(0x06, registerAddress, value.ToString()), ct);
     }
 
     /// <summary>
@@ -251,7 +251,7 @@ public class UMC1200 : DeviceBase.DeviceBase
         {
             parameters[i + 1] = values[i].ToString();
         }
-        await SendNonQueryAsync(Command.Write($"16.{startAddress}", parameters), ct);
+        await SendNonQueryAsync(Command.Write(0x10, startAddress, parameters), ct);
     }
 
     // ═══════════════════════════════════════════════════════════
