@@ -10,9 +10,11 @@
 2. **通信链路组装** - 通过 `CommunicationPipelineBuilder` 组装完整 OSI 通信栈（串口 / TCP / 蓝牙 / MQTT / 自定义）
 3. **命令发送** - 提供 `SendAsync`、`SendForResultAsync`、`SendNonQueryAsync` 方法
 4. **错误检查** - 自动通过 `IProtocolCodec.IsErrorResponse` 检测设备错误
-5. **通信日志** - 内置 `CommunicationLogger` 通信链路日志（设备名 + 操作名 + 原始字节）
+5. **通信日志** - 通过可注入的 `ICommunicationLogger` 实例属性记录通信链路日志（默认适配既有 HTML 文件日志）
 6. **通信配置** - 提供 `DeviceCommSettings` 系列配置类（串口 / TCP / MQTT / 蓝牙）
 7. **异常处理** - 定义 `DeviceException` 设备异常类型
+8. **功能校验探针** - `VerifyConnectionAsync` / `SendProbeAsync` 供调度器 Verifying 状态与心跳复用；`OnReconnectedAsync` 用于重连后上下文恢复
+9. **连接状态观测** - 面向 `IConnectionStateSource` 订阅，统一暴露 `ConnectionState` / `ConnectionStateChanged`（调度器与 MQTT 通道一致）
 
 ## 关键接口/类
 
@@ -24,19 +26,25 @@
 |------|------|
 | `Name` | 设备名称（默认为类名） |
 | `IsOpen` | 设备是否已连接 |
+| `ConnectionState` | 当前连接状态（来自请求通道的 `IConnectionStateSource`；未实现时为 `Disconnected`） |
+| `ConnectionStateChanged` | 连接状态迁移事件（转发自请求通道） |
+| `CommunicationLogger` | 通信日志记录器实例（`ICommunicationLogger`，默认适配既有 HTML 文件日志，可替换注入） |
+| `VerifyConnectionAsync(ct)`（protected virtual） | 设备功能校验探针；默认 `true`（不校验），由调度器在 Verifying 与心跳中调用 |
+| `SendProbeAsync(command, isValid, timeoutMs, ct)`（protected） | 探针通用助手：单次尝试、独立超时、不叠加 `RetryOptions` |
+| `OnReconnectedAsync(ct)`（protected virtual） | 曾连接成功后自动重连成功时回调，用于重下发掉电丢失配置 |
 | `Pipeline`（protected） | 通信管道实例（`CommunicationPipeline`，封装完整 OSI 链路） |
 | `RetryOptions`（public） | 应用层读事务重试配置（默认 3 次尝试、500ms 间隔；仅幂等读生效） |
 | `RequestChannel`（protected） | 请求通道（`IRequestChannel`，从 Pipeline 提取；框架调度器或协议会话） |
 | `Codec`（protected） | 协议编解码器实例（`IProtocolCodec`） |
-| `OpenAsync(ct)` | 打开设备连接 |
-| `CloseAsync()` | 关闭设备连接 |
+| `OpenAsync(ct)` | 打开设备连接（调度器通道由 `RequestScheduler` 做 Verifying；非调度器通道由 `DeviceBase` 做一次校验） |
+| `CloseAsync()` | 关闭设备连接（重置重连恢复标记） |
 | `SendAsync(command, ct)`（protected virtual） | 发送命令并返回原始响应字节 |
 | `SendForResultAsync<T>(command, decoder, ct)`（protected） | 发送命令并返回解析后的业务数据 |
 | `SendNonQueryAsync(command, ct)`（protected virtual） | 单向发送命令（不等待响应） |
 | `ConstructDefaultInfo()`（protected virtual） | 配置构造函数默认信息（子类可重写） |
 | `Dispose()` / `DisposeAsync()` | 释放资源（异步版本会先关闭连接） |
 
-> **注意**: `DeviceBase` 没有 `Logger` 属性，日志通过静态类 `CommunicationLogger` 记录。
+> **日志说明**: `DeviceBase` 提供可注入实例属性 `CommunicationLogger`（类型 `ICommunicationLogger`），默认值 `HtmlFileCommunicationLogger.Instance` 适配原有静态 HTML 文件日志；可在构造后替换 `device.CommunicationLogger = myLogger` 实现结构化日志/测试捕获。设备类内的 `CommunicationLogger.LogXxx(Name, ...)` 调用会解析到该实例属性。旧的静态类 `DeviceLink.Transport.CommunicationLogger` 仍保留以兼容旧代码。
 
 #### 构造函数
 
@@ -60,7 +68,7 @@
 > 需要配置调度/重试/日志时，优先使用 `DeviceCommSettings` 构造。
 >
 > 串口/TCP 构造中，当未显式指定帧策略时，框架通过 `ProtocolRegistry` 按协议类型自动选择：
-> `ModbusTcpCodec` → `LengthPrefixedFrameStrategy`（MBAP 长度前缀）、`ModbusRtuCodec` → `ModbusRtuFrameStrategy`、
+> `ModbusRtuCodec` → `ModbusRtuFrameStrategy`、
 > `ZqwlCodec` → `ZqwlFrameStrategy`、`ScpiCodec`/`ConSTCodec` → 按编解码器自身的帧终止符。
 >
 > **未登记的协议不再静默退回 `DelimiterFrameStrategy(\0)`**，而是抛出 `InvalidOperationException` ——
@@ -108,7 +116,11 @@
 
 > 其余配置（`DataLinkOptions`、`RetryOptions` 等）继承自 `DeviceCommSettings`，默认值见基类表格。
 
-**静态方法**: `SerialPortSettings.CreateDefault(string portName)` - 创建默认串口配置（9600,8,1,None）。
+**静态方法**:
+- `SerialPortSettings.CreateDefault(string portName)` - 创建默认串口配置（9600,8,1,None，DTR/RTS 关闭，链路 10000/100）。
+- `SerialPortSettings.CreateLegacy(...)` - 旧版串口构造预设（保持历史行为）：**DTR/RTS 开启**、链路层默认超时 **5000/50**、默认空分隔符。`DeviceBase` 的旧串口构造函数统一委托此预设，不再重复赋值。
+
+> **迁移注意**：设备若使用 8N2 等非默认串口参数或依赖 DTR/RTS 有效（如 DPSEX 现场 4800 8N2），改用 `SerialPortSettings` 构造时必须显式指定 `StopBits.Two`、`DtrEnable = true`、`RtsEnable = true` 等；`SerialPortSettings` 构造默认是 8N1、DTR/RTS 关闭。三种预设对照见 `docs/DeviceLink连接方式总览.html`。
 
 #### `TcpSettings : DeviceCommSettings`
 
@@ -238,19 +250,52 @@ var bluetoothSettings = new BluetoothSettings("00:11:22:33:44:55");
 ### 直接注入请求通道（测试 / MQTT 场景）
 
 ```csharp
-// 适用于测试或不需要完整 OSI 链路的场景
+// 适用于测试或不需要完整 OSI 链路的场景：自定义设备类提供通道注入构造
+public class MyTestDevice : DeviceLink.DeviceBase.DeviceBase
+{
+    public MyTestDevice(IRequestChannel channel, IProtocolCodec codec) : base(channel, codec) { }
+
+    public Task<string> GetVersionAsync(CancellationToken ct = default)
+        => SendForResultAsync(Command.Read("OVER"), raw => Codec.DecodeText(raw), ct);
+}
+
 var dataLink = new DirectDataLink(transport, frameStrategy);
-var scheduler = new RequestScheduler(dataLink);
-var codec = new ConSTCodec(255);
-using var device = new DPSEX(scheduler, codec);
+using var scheduler = new RequestScheduler(dataLink);
+using var device = new MyTestDevice(scheduler, new ConSTCodec(255));
+```
+
+> 具体设备类（如 `DPSEX`）没有 `(IRequestChannel, IProtocolCodec)` 构造函数，请使用其 `DeviceCommSettings` 构造或 MQTT 专用构造；上面的通道注入写法适用于自定义设备类与测试替身。
+>
+> MQTT 通道不走 `RequestScheduler`，但 `MqttSession` 实现了 `IConnectionStateSource`，因此 `DeviceBase.ConnectionState` / `ConnectionStateChanged` / `OnReconnectedAsync` 在 MQTT 设备上同样有效（MQTT 自身的 KeepAlive 仍由协议客户端负责，不套用调度器心跳）。
+
+### 连接健康与探针（设备类示例）
+
+```csharp
+// 设备类内重写功能校验探针（如 DPSEX 使用只读 OVER 查询）
+protected override Task<bool> VerifyConnectionAsync(CancellationToken ct)
+    => SendProbeAsync(Command.Read("OVER"), isValid: null, timeoutMs: 2000, ct);
+
+// 重连后恢复掉电丢失配置（可选）
+protected override async Task OnReconnectedAsync(CancellationToken ct)
+{
+    // 例如重新下发工作模式/单位等配置
+}
+
+// 上层注入自定义日志实现（可选）
+using var device = new DPSEX(settings);
+device.CommunicationLogger = new MyCommunicationLogger();
+
+// 开启健康监测（设备配置）
+settings.RequestSchedulerOptions.EnableHealthMonitor = true;
+device.ConnectionStateChanged += (_, e) => Console.WriteLine($"{e.Previous} → {e.Current}");
 ```
 
 ## 设计原则
 
 1. **模板方法模式** - 基类提供通用流程，子类实现业务细节
-2. **依赖倒置** - 依赖 `IRequestChannel` 和 `IProtocolCodec` 接口
+2. **依赖倒置** - 依赖 `IRequestChannel`、`IProtocolCodec`、`IConnectionStateSource` 与 `ICommunicationLogger` 抽象
 3. **错误自动检测** - 通过协议编解码器自动检测设备错误
-4. **日志内置** - 通过 `CommunicationLogger` 自动记录完整通信链路日志
+4. **日志可注入** - 设备级 `ICommunicationLogger` 属性（默认兼容既有 HTML 文件日志）
 5. **资源管理** - 实现 `IDisposable`，通过 Pipeline 统一释放资源
 
 ## 注意事项
@@ -262,4 +307,5 @@ using var device = new DPSEX(scheduler, codec);
    写命令/单向命令默认不重试，避免重复执行；安全重连由应用层调度器 `RequestScheduler` 处理；
    自定义原始帧读操作可调用 `ExecuteWithRetryAsync`
 5. 命名空间 `DeviceLink.DeviceBase` 与类名 `DeviceBase` 相同时，子类需要使用完全限定名 `DeviceLink.DeviceBase.DeviceBase` 继承
-6. 日志记录默认输出到 `AppContext.BaseDirectory/logs/communication.html`（可通过 `CommunicationLogger` 静态属性配置）
+6. 默认日志实现输出到 `AppContext.BaseDirectory/logs/communication.html`（可通过静态类 `CommunicationLogger` 属性配置）；需要更多日志出口时替换设备的 `CommunicationLogger` 实例属性即可
+7. 探针不要使用 `IsExistAsync` 式内容匹配（那是设备身份校验），且建议使用 `SendProbeAsync` 而不是会叠加 `RetryOptions` 的业务读方法

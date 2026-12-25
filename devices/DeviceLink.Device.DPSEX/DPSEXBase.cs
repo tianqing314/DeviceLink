@@ -2,6 +2,7 @@
 using DeviceLink.Device.DPSEX.Datas;
 using DeviceLink.Protocol;
 using DeviceLink.Session;
+using DeviceLink.Transport;
 using System.Globalization;
 using System.IO.Ports;
 using System.Net;
@@ -155,6 +156,41 @@ public class DPSEX : DeviceLink.DeviceBase.DeviceBase
     }
 
     #endregion 构造函数
+
+    // ═══════════════════════════════════════════════════════════
+    // 连接健康（功能校验探针 / 心跳 / 重连恢复）
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>探针超时（毫秒）。OpenAsync / 重连校验还会受 RequestSchedulerOptions.VerifyTimeoutMs 约束。</summary>
+    private const int ProbeTimeoutMs = 2000;
+
+    /// <summary>
+    /// 功能校验与心跳探针：发送只读的软件版本查询 OVER（ConST 协议 "地址:R:OVER:\0"），
+    /// 收到合法成功应答即视为设备功能可用；不校验版本内容（不做 IsExistAsync 式身份匹配）。
+    /// 通过 SendProbeAsync 执行：单次尝试（不叠加 RetryOptions）、带独立超时。
+    /// </summary>
+    protected override Task<bool> VerifyConnectionAsync(CancellationToken ct)
+        => SendProbeAsync(Command.Read("OVER"), IsProbeResponseValid, ProbeTimeoutMs, ct);
+
+    /// <summary>
+    /// 校验探针响应：ConST 成功响应格式为 "地址:F:命令:值..."。
+    /// 错误响应（地址:E:...）已在 SendAsync 内抛出 DeviceProtocolException；这里再确认成功标记。
+    /// </summary>
+    private bool IsProbeResponseValid(byte[] raw)
+    {
+        var parts = _codec.DecodeText(raw).Split(':');
+        return parts.Length >= 2 && parts[1] == "F";
+    }
+
+    /// <summary>
+    /// 重连后上下文恢复钩子：DPSEX 当前没有掉电会丢失、需要自动重下发的本地配置，
+    /// 这里记录日志便于验证完整流程；如业务侧需要恢复工作模式/单位等配置，可在此重新写入。
+    /// </summary>
+    protected override Task OnReconnectedAsync(CancellationToken ct)
+    {
+        CommunicationLogger.LogInfo(Name, "重连后上下文恢复：DPSEX 已重新连接并通过探针校验");
+        return Task.CompletedTask;
+    }
 
     // ═══════════════════════════════════════════════════════════
     // 测量

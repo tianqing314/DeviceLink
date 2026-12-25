@@ -19,12 +19,16 @@ namespace DeviceLink.Session
     /// - 使用 TaskCompletionSource 替代轮询，提高响应效率
     /// - 支持请求-响应模式（发布到 RequestTopic，等待 ResponseTopic 响应）
     /// </summary>
-    public class MqttSession : IRequestChannel
+    public class MqttSession : IRequestChannel, IConnectionStateSource
     {
         private readonly MqttSessionOptions _options;
         private readonly ILogger _logger;
         private bool _disposed;
         private bool _isOpen;
+        private bool _closing;
+
+        private readonly object _stateLock = new();
+        private ConnectionState _state = ConnectionState.Disconnected;
 
         private IMqttClient? _mqttClient;
         private readonly SemaphoreSlim _sendLock = new SemaphoreSlim(1, 1);
@@ -77,12 +81,78 @@ namespace DeviceLink.Session
         public bool IsOpen => _isOpen && _mqttClient?.IsConnected == true;
 
         /// <inheritdoc/>
+        public ConnectionState State
+        {
+            get
+            {
+                lock (_stateLock)
+                {
+                    return _state;
+                }
+            }
+        }
+
+        /// <inheritdoc/>
+        public event EventHandler<ConnectionStateChangedEventArgs>? ConnectionStateChanged;
+
+        /// <summary>切换连接状态并触发 <see cref="ConnectionStateChanged"/>（状态未变化时不触发）。</summary>
+        private void SetState(ConnectionState next, Exception? error = null)
+        {
+            ConnectionState previous;
+            lock (_stateLock)
+            {
+                if (_state == next) return;
+                previous = _state;
+                _state = next;
+            }
+
+            if (error != null)
+                _logger?.LogDebug(error, "MQTT会话 {Name} 状态: {Previous} → {Current}", Name, previous, next);
+            else
+                _logger?.LogDebug("MQTT会话 {Name} 状态: {Previous} → {Current}", Name, previous, next);
+
+            var handlers = ConnectionStateChanged;
+            if (handlers != null)
+            {
+                var args = new ConnectionStateChangedEventArgs(previous, next, error);
+                foreach (Delegate d in handlers.GetInvocationList())
+                {
+                    try
+                    {
+                        ((EventHandler<ConnectionStateChangedEventArgs>)d)(this, args);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogWarning(ex, "MQTT会话 {Name} ConnectionStateChanged 处理器异常（已忽略）", Name);
+                    }
+                }
+            }
+        }
+
+        /// <summary>释放上一轮客户端及其事件订阅（重开/失败清理用，避免事件重复注册与句柄泄漏）。</summary>
+        private void CleanupClient()
+        {
+            var client = _mqttClient;
+            if (client == null) return;
+            _mqttClient = null;
+
+            try { client.ApplicationMessageReceivedAsync -= OnApplicationMessageReceived; } catch { }
+            try { client.ConnectedAsync -= OnConnected; } catch { }
+            try { client.DisconnectedAsync -= OnDisconnected; } catch { }
+            try { client.Dispose(); } catch { }
+        }
+
+        /// <inheritdoc/>
         public async Task OpenAsync(CancellationToken ct = default)
         {
             if (_isOpen) return;
 
+            SetState(ConnectionState.Connecting);
             try
             {
+                // 清理上一轮失败/断线残留的客户端，避免重复订阅与泄漏
+                CleanupClient();
+
                 var factory = new MqttFactory();
 
                 // 配置客户端选项
@@ -127,10 +197,21 @@ namespace DeviceLink.Session
                     .Build(), ct);
 
                 _isOpen = true;
+                SetState(ConnectionState.Connected);
                 _logger?.LogInformation("MQTT会话 {Name} 已连接，订阅主题: {Topic}", Name, _options.ResponseTopic);
+            }
+            catch (OperationCanceledException)
+            {
+                _isOpen = false;
+                CleanupClient();
+                SetState(ConnectionState.Disconnected);
+                throw;
             }
             catch (Exception ex)
             {
+                _isOpen = false;
+                CleanupClient();
+                SetState(ConnectionState.Faulted, ex);
                 _logger?.LogError(ex, "连接MQTT会话 {Name} 失败", Name);
                 throw new RequestConnectionException($"连接MQTT会话 {Name} 失败: {ex.Message}", ex);
             }
@@ -141,6 +222,7 @@ namespace DeviceLink.Session
         {
             if (_isOpen && _mqttClient != null)
             {
+                _closing = true;
                 try
                 {
                     await _mqttClient.DisconnectAsync();
@@ -151,10 +233,19 @@ namespace DeviceLink.Session
                 {
                     _logger?.LogWarning(ex, "关闭MQTT会话 {Name} 时发生异常", Name);
                 }
+                finally
+                {
+                    _closing = false;
+                }
 
                 _isOpen = false;
                 _logger?.LogInformation("MQTT会话 {Name} 已关闭", Name);
             }
+
+            // 清理失败/断线残留客户端，并保证显式关闭后状态回到 Disconnected
+            CleanupClient();
+            _isOpen = false;
+            SetState(ConnectionState.Disconnected);
         }
 
         /// <inheritdoc/>
@@ -354,6 +445,11 @@ namespace DeviceLink.Session
             // 唤醒等待中的请求，避免死锁
             _responseTcs?.TrySetException(
                 new RequestException($"MQTT会话 {Name} 连接已断开"));
+
+            // 非主动关闭导致的断链：进入 Faulted，供上层观察并按需重新 OpenAsync
+            if (!_closing)
+                SetState(ConnectionState.Faulted,
+                    new RequestConnectionException($"MQTT会话 {Name} 连接已断开: {e.Reason}"));
 
             return Task.CompletedTask;
         }

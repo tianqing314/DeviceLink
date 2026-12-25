@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DeviceLink 连接方式与连接健康机制总览</title>
+<style>
+  :root{
+    --bg:#f6f8fb; --card:#ffffff; --ink:#1b2430; --muted:#5b6878;
+    --line:#e2e8f0; --blue:#2563eb; --blue-soft:#eff6ff;
+    --green:#0f9d58; --green-soft:#ecfdf3;
+    --amber:#b45309; --amber-soft:#fffbeb;
+    --red:#c0392b; --red-soft:#fef2f2;
+    --violet:#6d28d9; --violet-soft:#f5f3ff;
+    --mono:"Cascadia Code","Consolas","SFMono-Regular",Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    line-height:1.7; -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1180px; margin:0 auto; padding:32px 24px 64px}
+  header.hero{
+    background:linear-gradient(135deg,#1e3a8a 0%,#2563eb 55%,#3b82f6 100%);
+    color:#fff; border-radius:18px; padding:34px 36px; margin-bottom:28px;
+    box-shadow:0 12px 30px rgba(37,99,235,.18);
+  }
+  .hero .eyebrow{font-size:12px; letter-spacing:.14em; text-transform:uppercase; opacity:.82; margin-bottom:10px}
+  .hero h1{margin:0 0 12px; font-size:28px; line-height:1.35; font-weight:700}
+  .hero p{margin:0; opacity:.92; max-width:940px}
+  .hero .meta{display:flex; flex-wrap:wrap; gap:10px 22px; margin-top:18px; font-size:13px; opacity:.9}
+  .hero .meta strong{color:#fff; font-weight:600}
+  nav.toc{background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px 22px; margin-bottom:26px;}
+  nav.toc h2{margin:0 0 10px; font-size:14px; color:var(--muted); letter-spacing:.08em; text-transform:uppercase}
+  nav.toc ul{margin:0; padding:0; list-style:none; display:flex; flex-wrap:wrap; gap:8px 10px}
+  nav.toc a{display:inline-block; padding:6px 12px; border-radius:999px; font-size:13px; background:#f1f5f9; color:#334155; text-decoration:none; border:1px solid transparent;}
+  nav.toc a:hover{background:var(--blue-soft); border-color:#bfdbfe; color:var(--blue)}
+  section{background:var(--card); border:1px solid var(--line); border-radius:16px; padding:26px 30px; margin-bottom:22px; box-shadow:0 2px 8px rgba(15,23,42,.04);}
+  section > h2{margin:0 0 16px; font-size:20px; display:flex; align-items:center; gap:12px;}
+  section > h2 .num{display:inline-flex; align-items:center; justify-content:center; width:30px; height:30px; border-radius:9px; background:var(--blue-soft); color:var(--blue); font-size:14px; font-weight:700; flex:none;}
+  h3{font-size:15px; margin:22px 0 10px; color:#0f172a}
+  p{margin:10px 0}
+  code{font-family:var(--mono); font-size:.88em; background:#f1f5f9; color:#0f172a; padding:1px 6px; border-radius:5px; border:1px solid #e2e8f0}
+  table{width:100%; border-collapse:collapse; margin:14px 0; font-size:13.5px}
+  th,td{border:1px solid var(--line); padding:10px 12px; text-align:left; vertical-align:top}
+  th{background:#f8fafc; font-weight:600; color:#0f172a; white-space:nowrap}
+  tbody tr:nth-child(even){background:#fbfdff}
+  .tag{display:inline-block; font-size:11.5px; font-weight:700; padding:2px 9px; border-radius:999px; border:1px solid transparent; white-space:nowrap;}
+  .tag.l1{background:#eff6ff; color:#1d4ed8; border-color:#bfdbfe}
+  .tag.infra{background:#f5f3ff; color:#6d28d9; border-color:#ddd6fe}
+  .tag.l7{background:#fffbeb; color:#b45309; border-color:#fde68a}
+  .tag.ok{background:#ecfdf3; color:#047857; border-color:#a7f3d0}
+  .tag.warn{background:#fef2f2; color:#b91c1c; border-color:#fecaca}
+  .tag.opt{background:#f1f5f9; color:#475569; border-color:#cbd5e1}
+  .cards{display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:14px; margin:6px 0 4px}
+  .card{border:1px solid var(--line); border-radius:12px; padding:16px 18px; background:#fff}
+  .card .k{font-size:12px; color:var(--muted); letter-spacing:.06em; text-transform:uppercase; margin-bottom:6px}
+  .card .v{font-size:15px; font-weight:600}
+  .card .d{font-size:13px; color:var(--muted); margin-top:4px}
+  .card.blue{border-color:#cfe0fb; background:var(--blue-soft)}
+  .card.green{border-color:#bbe5cf; background:var(--green-soft)}
+  .card.amber{border-color:#f6dfa8; background:var(--amber-soft)}
+  .card.red{border-color:#f5c2c0; background:var(--red-soft)}
+  .card.violet{border-color:#ddd6fe; background:var(--violet-soft)}
+  .states{display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:14px 0 8px}
+  .state{padding:8px 14px; border-radius:10px; font-size:13px; font-weight:600; border:1px solid #cbd5e1; background:#f8fafc; color:#334155}
+  .state.connecting{background:#eff6ff; border-color:#bfdbfe; color:#1d4ed8}
+  .state.verifying{background:#f5f3ff; border-color:#ddd6fe; color:#6d28d9}
+  .state.connected{background:#ecfdf3; border-color:#a7f3d0; color:#047857}
+  .state.faulted{background:#fef2f2; border-color:#fecaca; color:#b91c1c}
+  .arrow{color:#94a3b8; font-weight:700}
+  pre.code{background:#0f172a; color:#e2e8f0; border-radius:12px; padding:16px 18px; overflow:auto; font-family:var(--mono); font-size:12.5px; line-height:1.65; margin:12px 0}
+  pre.code .c{color:#94a3b8}
+  pre.code .kw{color:#93c5fd}
+  pre.code .s{color:#86efac}
+  .note{border:1px dashed #cbd5e1; background:#f8fafc; border-radius:10px; padding:12px 16px; font-size:13px; color:var(--muted); margin:14px 0}
+  .seq{margin:14px 0; border:1px solid var(--line); border-radius:12px; overflow:hidden}
+  .seq .row{display:grid; grid-template-columns:150px 1fr; border-bottom:1px solid var(--line); font-size:13.5px}
+  .seq .row:last-child{border-bottom:none}
+  .seq .row .who{background:#f8fafc; padding:10px 14px; font-weight:600; color:#334155; border-right:1px solid var(--line)}
+  .seq .row .what{padding:10px 14px; background:#fff}
+  .seq .row .what small{color:var(--muted)}
+  ul.clean{margin:8px 0; padding-left:20px}
+  ul.clean li{margin:7px 0}
+  footer{color:var(--muted); font-size:12.5px; text-align:center; padding-top:18px}
+  @media (max-width:720px){
+    .wrap{padding:18px 12px 40px}
+    header.hero{padding:24px 20px} .hero h1{font-size:22px}
+    section{padding:20px 16px}
+    .seq .row{grid-template-columns:1fr}
+    .seq .row .who{border-right:none; border-bottom:1px solid var(--line)}
+    table{font-size:12.5px}
+  }
+  @media print{
+    body{background:#fff} .wrap{max-width:none; padding:0}
+    section, nav.toc, .card{box-shadow:none; break-inside:avoid}
+    header.hero{background:#1e3a8a !important; -webkit-print-color-adjust:exact; print-color-adjust:exact}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="eyebrow">DeviceLink · 连接架构文档</div>
+    <h1>DeviceLink 连接方式与连接健康机制总览</h1>
+    <p>汇总当前所有传输方式（串口 / TCP / 蓝牙 / MQTT / 回环）的配置入口与实现，以及统一连接生命周期（状态机、功能校验、心跳、指数退避、安全重发、重连恢复）的落地细节。</p>
+    <div class="meta">
+      <span><strong>更新时间：</strong>2026-12-25</span>
+      <span><strong>框架目标：</strong>netstandard2.0 / net6.0，保持跨平台</span>
+      <span><strong>实现状态：</strong>P0–P2 已落地；WMI 等平台探测未纳入核心</span>
+      <span><strong>验证：</strong>解决方案 0 警告 0 错误，DeviceLink.Tests 131 通过</span>
+    </div>
+  </header>
+
+  <nav class="toc" aria-label="目录">
+    <h2>目录</h2>
+    <ul>
+      <li><a href="#s1">1 连接方式一览</a></li>
+      <li><a href="#s2">2 各传输配置入口与断链行为</a></li>
+      <li><a href="#s3">3 统一连接生命周期（状态机）</a></li>
+      <li><a href="#s4">4 功能校验与心跳</a></li>
+      <li><a href="#s5">5 异常分类与安全重发规则</a></li>
+      <li><a href="#s6">6 RequestSchedulerOptions 默认值</a></li>
+      <li><a href="#s7">7 使用指南（含 DPSEX 流程）</a></li>
+      <li><a href="#s8">8 改动索引 / 现状与待办</a></li>
+    </ul>
+  </nav>
+
+  <!-- ───────────────────────── 1 ───────────────────────── -->
+  <section id="s1">
+    <h2><span class="num">1</span>连接方式一览</h2>
+    <p>所有设备连接统一按"配置对象 → 通信管道（L1 传输 → L2 数据链路 → 请求调度 → L7 协议）→ DeviceBase 设备类"装配。连接方式取决于 <code>IPhysicalTransport</code> 或 <code>IRequestChannel</code> 的实现：</p>
+    <table>
+      <thead>
+        <tr>
+          <th>连接方式</th>
+          <th>配置入口</th>
+          <th>L1 实现</th>
+          <th>连接生命周期</th>
+          <th>当前断链处理</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>串口 RS-232 / RS-485</strong></td>
+          <td><code>SerialPortSettings</code><br><code>SerialPortOptions</code></td>
+          <td><code>SerialPortTransport</code></td>
+          <td>经 <code>RequestScheduler</code></td>
+          <td><span class="tag ok">已加固</span> IO 异常即置 <code>_linkBroken</code>、<code>IsOpen=false</code>、释放句柄，抛 <code>ConnectionException</code>；重建前释放旧实例；未连接写抛异常。</td>
+        </tr>
+        <tr>
+          <td><strong>TCP</strong></td>
+          <td><code>TcpSettings</code><br><code>TcpOptions</code></td>
+          <td><code>TcpTransport</code></td>
+          <td>经 <code>RequestScheduler</code></td>
+          <td><span class="tag ok">已加固</span> 对端关闭（读 0/EOF）与 IO 异常均置 <code>IsOpen=false</code> 并抛 <code>ConnectionException</code>；重建前释放旧 socket/stream。</td>
+        </tr>
+        <tr>
+          <td><strong>蓝牙 SPP</strong></td>
+          <td><code>BluetoothSettings</code><br><code>BluetoothOptions</code></td>
+          <td><code>BluetoothTransport</code></td>
+          <td>经 <code>RequestScheduler</code></td>
+          <td><span class="tag ok">已加固</span> 读/写 IO 异常置 <code>_isConnected=false</code> 并抛 <code>ConnectionException</code>；重建前释放旧连接；未连接写抛异常。</td>
+        </tr>
+        <tr>
+          <td><strong>USB</strong></td>
+          <td>—</td>
+          <td>—</td>
+          <td>—</td>
+          <td><span class="tag warn">未实现</span> 占位实现（<code>UsbTransport</code>/<code>UsbOptions</code>）已删除。USB 的包/事务/传输类型由 OS 驱动完成，若日后实现应做成 <code>DeviceLink.Transport</code> 的 L1 字节/报告通道适配器，不应补 OSI L4。</td>
+        </tr>
+        <tr>
+          <td><strong>MQTT</strong></td>
+          <td><code>MqttSettings</code><br><code>MqttSessionOptions</code></td>
+          <td>—（协议会话 L1–L5）</td>
+          <td><code>MqttSession</code> 自身（<strong>不经过</strong> <code>RequestScheduler</code>）</td>
+          <td><span class="tag opt">协议自带</span> <code>IsOpen = _isOpen &amp;&amp; client.IsConnected</code>；自带 KeepAlive（默认 60s）、QoS ExactlyOnce；<code>MqttSession</code> 实现 <code>IConnectionStateSource</code>（Connecting/Connected/Faulted/Disconnected 事件可被 <code>DeviceBase</code> 统一观测，但<b>不套用</b>调度器的心跳/重连策略）。</td>
+        </tr>
+        <tr>
+          <td><strong>内存回环</strong></td>
+          <td><code>LoopbackSettings</code>（测试）</td>
+          <td><code>LoopbackTransport</code></td>
+          <td>经 <code>RequestScheduler</code></td>
+          <td><span class="tag opt">测试用</span> 单元测试替身，无物理断链。</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="note">
+      分层约定：断链状态与 IO 异常归 L1 传输层；状态机、退避、心跳调度归 <code>RequestScheduler</code>（框架基础设施，不占协议层）；探针指令语义与重连后配置恢复归 L7 设备层（<code>DeviceBase</code>）。协议层与设备层不引用传输实现细节。
+    </div>
+  </section>
+
+  <!-- ───────────────────────── 2 ───────────────────────── -->
+  <section id="s2">
+    <h2><span class="num">2</span>各传输配置入口与断链行为</h2>
+
+    <h3>串口 <span class="tag l1">L1</span> <code>SerialPortSettings</code> / <code>SerialPortTransport</code></h3>
+    <ul class="clean">
+      <li><strong>配置字段：</strong><code>PortName</code>、<code>BaudRate</code>、<code>DataBits</code>、<code>StopBits</code>、<code>Parity</code>、<code>DtrEnable</code>、<code>RtsEnable</code>、<code>Delimiter</code>、<code>FrameStrategy</code>；链路选项 <code>DataLinkOptions</code>、调度选项 <code>RequestSchedulerOptions</code>。</li>
+      <li><strong>IsOpen：</strong><code>!_linkBroken &amp;&amp; _serialPort?.IsOpen == true</code>（不再只信 <code>SerialPort.IsOpen</code> 的软状态）。</li>
+      <li><strong>断链识别：</strong>读/写/清缓冲遇到 <code>IOException</code>、<code>InvalidOperationException</code>、<code>UnauthorizedAccessException</code> → 置 <code>_linkBroken</code>、立即关闭并释放句柄（<code>Interlocked.Exchange</code> 取走实例）、抛 <code>ConnectionException</code>；读超时（<code>TimeoutException</code>）仍返回 0 由链路层超时判定。</li>
+      <li><strong>重连：</strong><code>ConnectAsync</code> 在 <code>IsOpen=false</code> 时先释放残留旧实例再重新 <code>Open</code>，成功后清除断链标记。</li>
+      <li><strong>写保护：</strong>未连接/已断链时 <code>WriteAsync</code> 返回失败（<code>ConnectionException</code>），不再静默当作成功。</li>
+      <li><strong>未纳入：</strong>Windows WMI / COM 口漂移重定位因跨平台要求未进入核心库。</li>
+    </ul>
+
+    <h3>TCP <span class="tag l1">L1-L4</span> <code>TcpSettings</code> / <code>TcpTransport</code></h3>
+    <ul class="clean">
+      <li><strong>配置字段：</strong><code>IpAddress</code>、<code>Port</code>、<code>ConnectTimeoutMs</code>（默认 5000）及 <code>FrameStrategy</code>；底层 socket 参数由 <code>TcpOptions</code> 提供。</li>
+      <li><strong>IsOpen：</strong>内部 <code>_isConnected</code> 标记；<code>ConnectAsync</code> 成功后置 true。</li>
+      <li><strong>断链识别：</strong>读路径读到 0 字节（对端优雅关闭/EOF）或读/写发生 IO/Socket/Disposed 异常 → 置 <code>_isConnected=false</code> 并抛 <code>ConnectionException</code>。</li>
+      <li><strong>重连：</strong>重建前 <code>DisposeClient()</code> 释放旧 stream 与 socket；连接失败时清理临时 client。</li>
+      <li><strong>连接超时：</strong>通过"连接任务与取消任务赛跑"实现；超时抛 <code>TransportTimeoutException</code> 并释放临时 socket。</li>
+    </ul>
+
+    <h3>蓝牙 <span class="tag l1">L1-L4</span> <code>BluetoothSettings</code> / <code>BluetoothTransport</code></h3>
+    <ul class="clean">
+      <li><strong>配置字段：</strong><code>BluetoothOptions</code>：<code>DeviceAddress</code>、<code>ServiceUuid</code>、<code>ConnectTimeoutMs</code>、缓冲区大小等；支持 MAC/名称连接。</li>
+      <li><strong>IsOpen：</strong><code>_isConnected &amp;&amp; _bluetoothClient?.Connected == true</code>。</li>
+      <li><strong>断链识别：</strong>读/写 IO 异常 → 置 <code>_isConnected=false</code> 并抛 <code>ConnectionException</code>；未连接写入抛 <code>ConnectionException</code>。</li>
+      <li><strong>重连：</strong><code>ConnectAsync</code> 前先 <code>CloseAsync</code> 释放旧客户端与流。</li>
+    </ul>
+
+    <h3>MQTT / 回环</h3>
+    <ul class="clean">
+      <li><strong>USB：</strong>无 USB 传输实现（原 TODO 占位已删除）。USB 的包/事务/传输类型由 OS 驱动承担；若日后实现应做成 L1 字节/报告通道适配器，不属 OSI L4。</li>
+      <li><strong>MQTT：</strong><code>MqttSettings</code>/<code>MqttSessionOptions</code>（Broker 地址/端口、ClientId、Request/Response Topic、<code>RequestTimeoutMs</code>、<code>KeepAliveSeconds</code>=60、CleanSession、TLS、认证）；<code>MqttSession</code> 实现 <code>IRequestChannel</code> + <code>IConnectionStateSource</code>（契约位于 <code>DeviceLink.Requests</code>），不走 <code>RequestScheduler</code>，不套用其心跳/退避/自动重连；连接状态（<code>Connecting/Connected/Faulted/Disconnected</code>）与 <code>OnReconnectedAsync</code> 通过统一接口可被 <code>DeviceBase</code> 观测。</li>
+      <li><strong>连接状态契约：</strong><code>ConnectionState</code> / <code>ConnectionStateChangedEventArgs</code> / <code>IConnectionStateSource</code> 已下沉到 <code>DeviceLink.Session</code> 的 <code>DeviceLink.Requests</code> 命名空间，由 <code>RequestScheduler</code> 与 <code>MqttSession</code> 共同实现；<code>DeviceBase</code> 只面向接口订阅，不再按具体通道类型分支。</li>
+      <li><strong>回环：</strong><code>LoopbackTransport</code>/<code>LoopbackSettings</code>（测试），支持 <code>OnSend</code> 回调注入响应；<code>LoopbackSettings</code> 现已透传 <code>DataLinkOptions</code> 与 <code>RequestSchedulerOptions</code>。</li>
+    </ul>
+  </section>
+
+  <!-- ───────────────────────── 3 ───────────────────────── -->
+  <section id="s3">
+    <h2><span class="num">3</span>统一连接生命周期（RequestScheduler）</h2>
+    <div class="states">
+      <span class="state">Disconnected</span><span class="arrow">→</span>
+      <span class="state connecting">Connecting</span><span class="arrow">→</span>
+      <span class="state verifying">Verifying</span><span class="arrow">→</span>
+      <span class="state connected">Connected</span>
+      <span class="arrow">⇄</span>
+      <span class="state faulted">Faulted</span>
+    </div>
+    <table>
+      <thead><tr><th>状态</th><th>含义</th><th>进入方式</th></tr></thead>
+      <tbody>
+        <tr><td><code>Disconnected</code></td><td>未连接或已被显式 <code>CloseAsync</code></td><td>初始状态、显式关闭、失败且开启了 <code>ReconnectOnFailure</code> 后的关闭</td></tr>
+        <tr><td><code>Connecting</code></td><td>正在建立物理连接</td><td><code>OpenAsync</code>、请求懒重连、健康监测自动重连</td></tr>
+        <tr><td><code>Verifying</code></td><td>物理连接已建立，执行设备功能校验探针</td><td><code>OpenAsync</code> 与自动重连（配置了 <code>ProbeAsync</code> 时）</td></tr>
+        <tr><td><code>Connected</code></td><td>连接可用</td><td>校验通过 / 业务请求成功（懒重连路径）</td></tr>
+        <tr><td><code>Faulted</code></td><td>连接失效，等待自动重连</td><td>连接失败耗尽重试、校验失败、IO 断链、心跳失败</td></tr>
+      </tbody>
+    </table>
+
+    <h3>三条建立路径</h3>
+    <div class="seq">
+      <div class="row"><div class="who">显式 <code>OpenAsync</code></div><div class="what">Connecting → 物理打开 → Verifying（探针，≤ <code>VerifyTimeoutMs</code>）→ Connected；校验失败：关闭连接、进入 Faulted、抛 <code>RequestConnectionException</code>。</div></div>
+      <div class="row"><div class="who">请求驱动懒重连</div><div class="what">请求到达且 <code>IsOpen=false</code>：Connecting → 打开（失败包装为 <code>RequestNotSentException</code>，按 <code>MaxConnectRetries</code> + 退避重试）→ 首业务请求成功即视为功能验证 → Connected。<small>调度器持有 <code>_gate</code>，所以此路径不额外插入探针，避免重入锁。</small></div></div>
+      <div class="row"><div class="who">健康监测自动重连</div><div class="what">心跳失败达阈值 → 关闭并 Faulted → 退避等待 → Connecting → Verifying（探针）→ Connected；失败继续退避重试，直到成功或监测被停止。</div></div>
+    </div>
+
+    <h3>指数退避</h3>
+    <p>第 n 次重连等待：<code>ReconnectDelayMs × ReconnectBackoffMultiplier^(n-1)</code>，受 <code>MaxReconnectDelayMs</code> 限制（0 表示不限制），计算方法为 <code>RequestSchedulerOptions.GetReconnectDelayMs(attempt)</code>。默认：基数 300ms、倍率 2.0、上限 30000ms，即 300 → 600 → 1200 → …（连接成功后不保留退避状态）。</p>
+
+    <h3>并发与锁约定</h3>
+    <ul class="clean">
+      <li><b>职责拆分：</b><code>RequestScheduler</code> 负责请求串行化/锁/探针执行与宿主适配；内部 <code>ConnectionStateMachine</code> 只负责状态与事件；内部 <code>ConnectionHealthMonitor</code> 只负责心跳周期与指数退避重连（通过 <code>IConnectionHealthHost</code> 回调宿主）。</li>
+      <li><code>RequestScheduler._gate</code> 串行化请求事务；<code>DirectDataLink</code> 另有独立信号量保护单次链路收发。</li>
+      <li>探针在调度器锁<strong>外部</strong>执行、经正常请求路径进入调度器串行化，不会发生 <code>SemaphoreSlim</code> 重入死锁。</li>
+      <li>已移除 <code>AsyncLocal</code> 探针隐式标记：<code>SendAndReceiveAsync</code> 仅在本通道拥有 <code>Connecting</code> 状态（懒重连路径）时负责收敛为 <code>Connected</code>，<code>Verifying</code> 状态归 <code>OpenAndVerifyAsync</code> / 心跳监测器显式管理。</li>
+      <li>事件 <code>ConnectionStateChanged</code> 在状态变化时触发，处理器异常会被记录并忽略；处理器内不要同步阻塞等待调度器。</li>
+    </ul>
+  </section>
+
+  <!-- ───────────────────────── 4 ───────────────────────── -->
+  <section id="s4">
+    <h2><span class="num">4</span>功能校验与心跳</h2>
+    <p>两者复用同一个设备层探针 <code>DeviceBase.VerifyConnectionAsync</code>（构造时自动挂到 <code>RequestScheduler.ProbeAsync</code>）：</p>
+    <div class="cards">
+      <div class="card violet">
+        <div class="k">Verifying（一次性）</div>
+        <div class="v">连接建立后校验一次</div>
+        <div class="d">触发于 <code>OpenAsync</code> 与自动重连；超时 <code>VerifyTimeoutMs</code>（默认 2000ms）；失败 → 关闭 + Faulted。</div>
+      </div>
+      <div class="card blue">
+        <div class="k">心跳（周期性）</div>
+        <div class="v">Connected 期间按周期探针</div>
+        <div class="d">需 <code>EnableHealthMonitor=true</code>（默认关闭）；周期 <code>HealthCheckIntervalMs</code>（默认 5000）；连续失败达阈值 → Faulted → 自动重连。</div>
+      </div>
+      <div class="card green">
+        <div class="k">业务请求即验证</div>
+        <div class="v">减少重复探测</div>
+        <div class="d"><code>HealthCheckIdleOnly=true</code>（默认）时，周期内已有成功业务请求就跳过本次心跳。</div>
+      </div>
+      <div class="card amber">
+        <div class="k">重连恢复</div>
+        <div class="v"><code>OnReconnectedAsync</code></div>
+        <div class="d">曾连接成功过、之后自动重连成功时调用一次，用于重下发掉电丢失配置。</div>
+      </div>
+    </div>
+
+    <h3>探针设计规则</h3>
+    <ul class="clean">
+      <li>选一条<strong>只读、幂等、无副作用、响应短</strong>的协议查询；默认 <code>VerifyConnectionAsync</code> 返回 <code>true</code>（不校验，保持兼容）。</li>
+      <li>用 <code>SendProbeAsync(command, isValid, timeoutMs, ct)</code>：单次尝试（不叠加 <code>RetryOptions</code> 的 3 次重试）、独立超时；探针超时/通信异常/设备错误响应返回 <code>false</code>，调用方取消原样抛出。</li>
+      <li><strong>不要用</strong> <code>IsExistAsync</code> 这类内容匹配（例如要求版本号包含特定字符串）：那是设备身份校验，型号字符串变化/兼容型号会被误判断链并引发无限重连；身份校验应放业务层或 <code>OnReconnectedAsync</code>。</li>
+      <li>注意探针的默认状态依赖：如 PS02 若探针依赖 OWI 模式，而重连后 OWI 已丢失，应选默认模式下可用的查询，OWI 重启用放到 <code>OnReconnectedAsync</code>。</li>
+    </ul>
+
+    <h3>可复用探针候选（各设备类已有只读方法）</h3>
+    <table>
+      <thead><tr><th>设备类</th><th>候选方法</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr><td>ConST171A</td><td><code>GetVersionAsync</code> / <code>GetSerialNumberAsync</code></td><td>只取"收到合法应答"，不校验内容；不要复用 <code>IsExistAsync</code></td></tr>
+        <tr><td>ConST685</td><td><code>GetVersionAsync</code> / <code>GetStatusByteAsync</code></td><td>同上</td></tr>
+        <tr><td>ConST860</td><td><code>GetVersionAsync("APPLication")</code></td><td>同上</td></tr>
+        <tr><td>ConST326EX (DPCEX)</td><td><code>GetVersionAsync</code></td><td>同上</td></tr>
+        <tr><td><strong>DPSEX（已作为示例实现）</strong></td><td><code>OVER</code></td><td>已在 <code>DPSEXBase.cs</code> 重写 <code>VerifyConnectionAsync</code>：<code>SendProbeAsync(Command.Read("OVER"))</code>，校验响应成功标记 <code>F</code>；并重写 <code>OnReconnectedAsync</code> 打日志便于验证完整流程</td></tr>
+        <tr><td>PS02</td><td><code>GetFirmwareVersionAsync</code> / <code>GetSerialNumberAsync</code></td><td>按当前链路模式选择默认模式下可用的查询（注意 OWI 依赖）</td></tr>
+        <tr><td>ZQWL (BNRC)</td><td><code>GetVersionAsync</code></td><td>同上</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ───────────────────────── 5 ───────────────────────── -->
+  <section id="s5">
+    <h2><span class="num">5</span>异常分类与安全重发规则</h2>
+    <table>
+      <thead><tr><th>场景</th><th>下层抛出</th><th>调度器处理</th><th>是否重发</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>连接建立失败 / 写前已断开</td>
+          <td>传输层 <code>ConnectionException</code> 在 <code>OpenAsync</code> 处被包装为 <code>RequestNotSentException</code></td>
+          <td>关闭连接 → 指数退避 → 重连重发（最多 <code>MaxConnectRetries</code> 次）；耗尽后 <code>Faulted</code>，映射为 <code>RequestConnectionException</code></td>
+          <td><span class="tag ok">允许</span>（确定未送达）</td>
+        </tr>
+        <tr>
+          <td>读阶段断链（已写出请求）</td>
+          <td><code>ConnectionException</code></td>
+          <td>不重发；关闭连接 → <code>Faulted</code> → <code>RequestConnectionException</code></td>
+          <td><span class="tag warn">禁止</span>（可能已执行）</td>
+        </tr>
+        <tr>
+          <td>响应超时 / 坏帧</td>
+          <td><code>FrameTimeoutException</code> / 其他</td>
+          <td>映射 <code>RequestTimeoutException</code> / <code>RequestException</code>；默认不重发；<code>ReconnectOnFailure=true</code> 时关闭连接变 <code>Disconnected</code></td>
+          <td><span class="tag warn">禁止</span>（可能已送达）</td>
+        </tr>
+        <tr>
+          <td>幂等读的瞬时错误</td>
+          <td><code>RequestTimeoutException</code> / 非连接类 <code>RequestException</code> / <code>DeviceDecodeException</code></td>
+          <td>由 <code>DeviceBase.SendForResultAsync</code> 按 <code>RetryOptions</code>（默认 3 次 / 500ms）重试</td>
+          <td><span class="tag ok">仅幂等读</span></td>
+        </tr>
+        <tr>
+          <td>设备明确错误响应</td>
+          <td><code>DeviceProtocolException</code></td>
+          <td>不重试，直接上抛</td>
+          <td><span class="tag warn">禁止</span></td>
+        </tr>
+        <tr>
+          <td>调用方取消</td>
+          <td><code>OperationCanceledException</code></td>
+          <td>原样上抛，不重试、不重发</td>
+          <td><span class="tag warn">禁止</span></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="note">
+      关键收紧：<code>IsRequestNotDelivered</code> 只认 <code>RequestNotSentException</code>；读阶段 <code>ConnectionException</code> 不再触发安全重发，避免写命令（Modbus 0x10/0x05、SCPI SET 等）被执行两次。连接建立失败在调度器内统一包装为该类型，因此仍可稳定重试。<br>
+      写阶段分类契约（<code>DirectDataLink.WriteFrameAsync</code>）：写入前已知 <code>IsOpen=false</code>（确定未发送）才抛 <code>RequestNotSentException</code>；<b>写入调用过程中失败</b>（即使传输层随后把 <code>IsOpen</code> 置 false，可能已部分写出）一律按“结果未知”原样上抛，绝不归类为未送达。
+    </div>
+  </section>
+
+  <!-- ───────────────────────── 6 ───────────────────────── -->
+  <section id="s6">
+    <h2><span class="num">6</span>RequestSchedulerOptions 默认值</h2>
+    <table>
+      <thead><tr><th>选项</th><th>默认</th><th>作用</th></tr></thead>
+      <tbody>
+        <tr><td><code>RequestTimeoutMs</code></td><td>0</td><td>请求级超时；0 表示交给数据链路层 <code>ReceiveTimeoutMs</code></td></tr>
+        <tr><td><code>MaxConnectRetries</code></td><td>0</td><td>确定未送达时的最大重连重发次数；0 表示不重连</td></tr>
+        <tr><td><code>ReconnectDelayMs</code></td><td>300</td><td>重连基础间隔（毫秒）</td></tr>
+        <tr><td><code>ReconnectBackoffMultiplier</code></td><td>2.0</td><td>指数退避倍率；≤0 按 1.0 处理</td></tr>
+        <tr><td><code>MaxReconnectDelayMs</code></td><td>30000</td><td>退避上限；0 表示不限制</td></tr>
+        <tr><td><code>ReconnectOnFailure</code></td><td>false</td><td>请求失败后关闭连接，下次调用重建（长连接设备建议开启）</td></tr>
+        <tr><td><code>VerifyTimeoutMs</code></td><td>2000</td><td><code>OpenAsync</code>/自动重连的功能校验超时</td></tr>
+        <tr><td><code>EnableHealthMonitor</code></td><td>false</td><td>是否启用后台心跳与断线自动重连</td></tr>
+        <tr><td><code>HealthCheckIntervalMs</code></td><td>5000</td><td>心跳周期</td></tr>
+        <tr><td><code>HealthCheckTimeoutMs</code></td><td>2000</td><td>单次心跳超时</td></tr>
+        <tr><td><code>HealthCheckFailureThreshold</code></td><td>2</td><td>连续失败多少次判定 <code>Faulted</code>；≤0 按 1 处理</td></tr>
+        <tr><td><code>HealthCheckIdleOnly</code></td><td>true</td><td>周期内有成功业务收发则跳过本次心跳</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ───────────────────────── 7 ───────────────────────── -->
+  <section id="s7">
+    <h2><span class="num">7</span>使用指南（含 DPSEX 完整流程实测）</h2>
+
+    <h3>标准连接方案与示例</h3>
+    <p>统一套路：<strong>选择一种 <code>DeviceCommSettings</code> 配置类 → 在 <code>RequestSchedulerOptions</code> 里配置校验/心跳/重连 → 用该 settings 构造设备 → 订阅状态并 <code>OpenAsync</code></strong>。以下以 DPSEX + 串口为例（这也是推荐用于完整流程实测的配置）：</p>
+<pre class="code"><span class="kw">var</span> settings = <span class="kw">new</span> SerialPortSettings(<span class="s">"COM3"</span>, <span class="s">115200</span>)
+{
+    ReceiveTimeoutMs = <span class="s">1000</span>,
+    ReceiveIdleTimeoutMs = <span class="s">100</span>,
+    RequestSchedulerOptions = <span class="kw">new</span> RequestSchedulerOptions
+    {
+        VerifyTimeoutMs             = <span class="s">2000</span>,   <span class="c">// Open / 重连后的 Verifying 超时</span>
+        EnableHealthMonitor         = <span class="kw">true</span>,   <span class="c">// 默认 false，必须开启</span>
+        HealthCheckIntervalMs       = <span class="s">5000</span>,
+        HealthCheckTimeoutMs        = <span class="s">2000</span>,
+        HealthCheckFailureThreshold = <span class="s">2</span>,
+        HealthCheckIdleOnly         = <span class="kw">true</span>,   <span class="c">// 空闲时才发心跳</span>
+        ReconnectDelayMs            = <span class="s">300</span>,
+        ReconnectBackoffMultiplier  = <span class="s">2.0</span>,
+        MaxReconnectDelayMs         = <span class="s">30000</span>
+    }
+};
+
+<span class="kw">using var</span> dpsex = <span class="kw">new</span> DPSEX(settings);
+dpsex.ConnectionStateChanged += (_, e) =&gt;
+    Console.WriteLine($<span class="s">"连接状态: {e.Previous} → {e.Current}"</span>);
+
+<span class="kw">await</span> dpsex.OpenAsync();   <span class="c">// Connecting → Verifying（发 OVER）→ Connected</span></pre>
+
+    <p>上面每个配置项的含义与调整建议：</p>
+    <table>
+      <thead><tr><th>配置项</th><th>示例值</th><th>含义</th><th>调整建议 / 备注</th></tr></thead>
+      <tbody>
+        <tr><td><code>new SerialPortSettings("COM3", 115200)</code></td><td>COM3 / 115200</td><td>选择串口连接方案（端口名、波特率；数据位/停止位/校验位默认 8/1/None，可用对象初始化器补充 <code>DtrEnable</code>/<code>RtsEnable</code> 等）</td><td>TCP 用 <code>TcpSettings</code>、蓝牙用 <code>BluetoothSettings</code>、MQTT 用 <code>MqttSettings</code>，见下方</td></tr>
+        <tr><td><code>ReceiveTimeoutMs = 1000</code></td><td>1000ms</td><td>数据链路层首字节等待超时，作用于<strong>业务请求</strong>等待响应</td><td>应大于设备正常响应时间；不是心跳超时（心跳用 <code>HealthCheckTimeoutMs</code>）</td></tr>
+        <tr><td><code>ReceiveIdleTimeoutMs = 100</code></td><td>100ms</td><td>已收到字节后，连续无新数据判为一帧结束的空闲间隔</td><td>按协议帧节奏调整；串口配置类历史默认 100ms</td></tr>
+        <tr><td><code>VerifyTimeoutMs = 2000</code></td><td>2000ms</td><td><code>OpenAsync</code> 与自动重连进入 <code>Verifying</code> 状态时的探针超时</td><td>慢设备可适当放大；探针本身有 2000ms 内层超时，取两者较早者</td></tr>
+        <tr><td><code>EnableHealthMonitor = true</code></td><td>true</td><td>开启后台心跳与断线自动重连</td><td><strong>默认 false</strong>；必须同时满足设备类实现探针（DPSEX 已实现 <code>OVER</code>）</td></tr>
+        <tr><td><code>HealthCheckIntervalMs = 5000</code></td><td>5000ms</td><td>心跳周期：每周期在 <code>Connected</code> 且满足空闲条件时发一次探针</td><td>实验/演示可设 200~1000ms 以便快速观察</td></tr>
+        <tr><td><code>HealthCheckTimeoutMs = 2000</code></td><td>2000ms</td><td>单次心跳探针的超时时间</td><td>应小于心跳周期；超时计一次失败</td></tr>
+        <tr><td><code>HealthCheckFailureThreshold = 2</code></td><td>2</td><td>连续失败多少次才判定 <code>Faulted</code></td><td>偶发干扰多的现场建议 ≥2；实验可用 1 加快进入 Faulted</td></tr>
+        <tr><td><code>HealthCheckIdleOnly = true</code></td><td>true</td><td>周期内有成功业务请求时，跳过本次心跳（业务请求本身即验证）</td><td>想观察"固定周期心跳"请设 false</td></tr>
+        <tr><td><code>ReconnectDelayMs = 300</code></td><td>300ms</td><td>自动重连的首次退避等待</td><td>调大可降低断线期间对串口/驱动的冲击</td></tr>
+        <tr><td><code>ReconnectBackoffMultiplier = 2.0</code></td><td>2.0</td><td>指数退避倍率：第 n 次等待 <code>300 × 2^(n-1)</code></td><td>1.0 为固定间隔；0 或负数按 1.0 处理</td></tr>
+        <tr><td><code>MaxReconnectDelayMs = 30000</code></td><td>30000ms</td><td>退避上限，避免失败次数增多后间隔无限增大</td><td>0 表示不限制</td></tr>
+        <tr><td><code>new DPSEX(settings)</code></td><td>—</td><td>必须使用 <code>DeviceCommSettings</code> 构造才能把以上调度配置带入管道</td><td>旧 <code>new DPSEX("COM3")</code> 快捷构造使用默认调度配置（<code>EnableHealthMonitor=false</code>、<code>MaxConnectRetries=0</code>）</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      按需补充的两个选项（上面的标配示例未列）：<code>MaxConnectRetries = 2</code> 用于"请求确定未送达"时（连接建立失败/写前已断开）在调度器内重连重发；<code>ReconnectOnFailure = true</code> 用于请求失败后关闭连接、下次请求重建。心跳自动重连不依赖这两项。
+    </div>
+
+    <h3>其他连接方案的等价示例</h3>
+    <p>换连接方式只需换配置类与参数，<code>RequestSchedulerOptions</code> 及后续设备用法完全一致：</p>
+<pre class="code"><span class="c">// TCP 连接方案（ConST 协议 over TCP，设备地址默认 255）</span>
+<span class="kw">var</span> tcpSettings = <span class="kw">new</span> TcpSettings(<span class="kw">new</span> IPAddress(<span class="kw">new byte</span>[] { <span class="s">192</span>, <span class="s">168</span>, <span class="s">1</span>, <span class="s">10</span> }), <span class="s">10001</span>)
+{
+    ConnectTimeoutMs = <span class="s">5000</span>,
+    ReceiveTimeoutMs = <span class="s">1000</span>,
+    ReceiveIdleTimeoutMs = <span class="s">100</span>,
+    RequestSchedulerOptions = <span class="kw">new</span> RequestSchedulerOptions
+    {
+        VerifyTimeoutMs = <span class="s">2000</span>,
+        EnableHealthMonitor = <span class="kw">true</span>,
+        HealthCheckIntervalMs = <span class="s">5000</span>,
+        HealthCheckTimeoutMs = <span class="s">2000</span>,
+        HealthCheckFailureThreshold = <span class="s">2</span>,
+        HealthCheckIdleOnly = <span class="kw">true</span>,
+        ReconnectDelayMs = <span class="s">300</span>,
+        ReconnectBackoffMultiplier = <span class="s">2.0</span>,
+        MaxReconnectDelayMs = <span class="s">30000</span>
+    }
+};
+<span class="kw">using var</span> tcpDpsex = <span class="kw">new</span> DPSEX(tcpSettings);
+
+<span class="c">// 蓝牙连接方案</span>
+<span class="kw">var</span> btSettings = <span class="kw">new</span> BluetoothSettings(<span class="kw">new</span> BluetoothOptions
+{
+    DeviceAddress = <span class="s">"00:11:22:33:44:55"</span>,
+    ConnectTimeoutMs = <span class="s">10000</span>
+})
+{
+    RequestSchedulerOptions = <span class="kw">new</span> RequestSchedulerOptions { EnableHealthMonitor = <span class="kw">true</span> }
+};
+<span class="kw">using var</span> btDevice = <span class="kw">new</span> DPSEX(btSettings);</pre>
+
+    <h3>典型参数组合（按场景选型）</h3>
+    <table>
+      <thead><tr><th>场景</th><th>建议配置</th><th>说明</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>仅正常连接 + Open 功能校验</td>
+          <td><code>VerifyTimeoutMs=2000</code>；其余保持默认（<code>EnableHealthMonitor=false</code>、<code>MaxConnectRetries=0</code>）</td>
+          <td>最小行为变化：Open 时仍发探针经过 Verifying，但无后台心跳</td>
+        </tr>
+        <tr>
+          <td>偶发断链、需要请求驱动自愈</td>
+          <td>加 <code>MaxConnectRetries=2</code>、<code>ReconnectDelayMs=300</code>、<code>ReconnectBackoffMultiplier=2.0</code>、<code>ReconnectOnFailure=true</code></td>
+          <td>只对"确定未送达"的请求重连重发；读阶段断链不重发</td>
+        </tr>
+        <tr>
+          <td>长期无人值守 / 产线工装（推荐的完整方案）</td>
+          <td>上文"标准连接方案"全套参数（<code>EnableHealthMonitor=true</code> + 心跳 + 退避）</td>
+          <td>设备静默死亡也能在心跳周期内发现并自动重连、触发 <code>OnReconnectedAsync</code></td>
+        </tr>
+        <tr>
+          <td>快速实验 / 无硬件模拟</td>
+          <td><code>VerifyTimeoutMs=150</code>、<code>HealthCheckIntervalMs=200</code>、<code>HealthCheckTimeoutMs=100</code>、<code>HealthCheckFailureThreshold=1</code>、<code>HealthCheckIdleOnly=false</code>、<code>ReconnectDelayMs=50</code>、<code>MaxReconnectDelayMs=200</code></td>
+          <td>可在数秒内观察 Verifying → Connected → 心跳 → Faulted → 自动重连全过程</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>设备类提供功能校验探针（DPSEX 已实现）</h3>
+    <p><code>devices/DeviceLink.Device.DPSEX/DPSEXBase.cs</code>（类名 <code>DPSEX</code>）已作为示例重写：</p>
+<pre class="code"><span class="c">// 功能校验 / 心跳探针：只读查询软件版本 OVER（线上字节 255:R:OVER:\0）</span>
+<span class="kw">protected override</span> Task&lt;<span class="kw">bool</span>&gt; VerifyConnectionAsync(CancellationToken ct)
+    =&gt; SendProbeAsync(Command.Read(<span class="s">"OVER"</span>), IsProbeResponseValid, ProbeTimeoutMs, ct);
+
+<span class="c">// 只校验 ConST 成功标记 F，不比对版本内容（避免 IsExistAsync 式误判断链）</span>
+<span class="kw">private bool</span> IsProbeResponseValid(<span class="kw">byte</span>[] raw)
+{
+    <span class="kw">var</span> parts = _codec.DecodeText(raw).Split(<span class="s">':'</span>);
+    <span class="kw">return</span> parts.Length &gt;= <span class="s">2</span> &amp;&amp; parts[<span class="s">1</span>] == <span class="s">"F"</span>;
+}
+
+<span class="c">// 重连后上下文恢复（DPSEX 当前仅打日志便于验证；业务需要时在此重下发配置）</span>
+<span class="kw">protected override</span> Task OnReconnectedAsync(CancellationToken ct)
+{
+    CommunicationLogger.LogInfo(Name, <span class="s">"重连后上下文恢复：DPSEX 已重新连接并通过探针校验"</span>);
+    <span class="kw">return</span> Task.CompletedTask;
+}</pre>
+    <p>其他设备类按同样模式补充探针：选择一条只读、幂等、响应短的查询，用 <code>SendProbeAsync</code> 单次发送（不叠加 <code>RetryOptions</code>），超时参数可选 2000ms。</p>
+
+    <h3>非调度器通道（如 MQTT）</h3>
+    <p><code>DeviceBase.OpenAsync</code> 在请求通道不是 <code>RequestScheduler</code> 时，会在打开后调用一次 <code>VerifyConnectionAsync</code>（带超时），失败则关闭并抛 <code>RequestConnectionException</code>。MQTT 自身的 <code>KeepAliveSeconds</code> 仍由其协议客户端负责；<code>MqttSession</code> 实现了 <code>IConnectionStateSource</code>（<code>Connecting → Connected</code>、异常断链 <code>Faulted</code>、显式关闭 <code>Disconnected</code>），因此 <code>DeviceBase.ConnectionState</code> / <code>ConnectionStateChanged</code> / <code>OnReconnectedAsync</code> 在 MQTT 设备上同样生效，不套用调度器的心跳与自动重连。</p>
+
+    <h3>DPSEX 完整流程实测步骤（推荐按序执行）</h3>
+    <table>
+      <thead><tr><th>步骤</th><th>操作</th><th>预期现象</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>0 · 准备</td>
+          <td>确认使用 <code>DPSEX(DeviceCommSettings settings)</code> 构造（旧 <code>new DPSEX("COM3")</code> 快捷构造不带<strong>可配置</strong>的调度选项）；配置串口参数与 <code>RequestSchedulerOptions</code>，<code>EnableHealthMonitor = true</code>。</td>
+          <td>—</td>
+        </tr>
+        <tr>
+          <td>1 · 订阅观测</td>
+          <td>订阅 <code>dpsex.ConnectionStateChanged</code> 打印状态；打开 <code>CommunicationLogger.LogFilePath</code>（默认 <code>logs/communication.html</code>）观察收发帧。</td>
+          <td>事件回调中能看到状态迁移；日志文件可打开。</td>
+        </tr>
+        <tr>
+          <td>2 · 打开并校验</td>
+          <td><code>await dpsex.OpenAsync();</code></td>
+          <td>状态序列 <code>Connecting → Verifying → Connected</code>；通信日志出现发送 <code>255:R:OVER:\0</code> 与响应（如 <code>255:F:OVER:V1.0:\0</code>）。</td>
+        </tr>
+        <tr>
+          <td>3 · 周期心跳</td>
+          <td>等待 <code>HealthCheckIntervalMs</code> 周期（实验可设 500~1000ms）；期间不要发业务请求，或设 <code>HealthCheckIdleOnly = false</code> 强制周期心跳。</td>
+          <td>日志中周期性出现 <code>OVER</code> 探针收发；状态保持 <code>Connected</code>（不会在 Verifying/Connected 间抖动）。</td>
+        </tr>
+        <tr>
+          <td>4 · 制造断链</td>
+          <td>真实设备：拔掉 USB 串口线 / 给设备断电 / 关闭 TCP 服务端；无硬件：停止回环应答（见下节）。</td>
+          <td>心跳探针超时或抛 <code>ConnectionException</code> → 连续失败达 <code>HealthCheckFailureThreshold</code> → <code>Faulted</code>（日志追加「连续健康检查失败…判定连接失效并准备重连」）。</td>
+        </tr>
+        <tr>
+          <td>5 · 自动重连</td>
+          <td>恢复设备/重新插线；观察指数退避重连（间隔 <code>ReconnectDelayMs</code> → ×2 → ×4 …，上限 <code>MaxReconnectDelayMs</code>）。</td>
+          <td>状态 <code>Connecting → Verifying → Connected</code>；日志出现「重连后上下文恢复：DPSEX 已重新连接并通过探针校验」；重连成功后失败计数清零。</td>
+        </tr>
+        <tr>
+          <td>6 · 收尾</td>
+          <td><code>await dpsex.CloseAsync()</code> 或 <code>Dispose</code>。</td>
+          <td>后台心跳监测停止，状态回到 <code>Disconnected</code>。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>无硬件模拟（Loopback）</h3>
+    <p>无物理设备时可用 <code>LoopbackTransport</code> 响应 <code>OVER</code> 命令来跑完整流程（测试工程中 <code>tests/DeviceLink.Tests/Helpers/LoopbackSettings.cs</code> 已提供现成配置）。自定义一个 <code>DeviceCommSettings</code> 即可：</p>
+<pre class="code"><span class="kw">sealed class</span> SimSettings : DeviceCommSettings
+{
+    <span class="kw">public</span> LoopbackTransport Transport { <span class="kw">get</span>; } = <span class="kw">new</span>();
+    <span class="kw">protected override</span> CommunicationPipeline CreatePipeline(IProtocolCodec codec)
+        =&gt; BuildPipeline(Transport, codec, frameStrategy: <span class="kw">null</span>, fallbackDelimiter: <span class="kw">new byte</span>[] { <span class="s">0</span> });
+}
+
+<span class="kw">var</span> settings = <span class="kw">new</span> SimSettings();
+settings.DataLinkOptions.ReceiveTimeoutMs = <span class="s">500</span>;
+settings.DataLinkOptions.ReceiveIdleTimeoutMs = <span class="s">50</span>;
+settings.RequestSchedulerOptions.VerifyTimeoutMs = <span class="s">200</span>;
+settings.RequestSchedulerOptions.EnableHealthMonitor = <span class="kw">true</span>;
+settings.RequestSchedulerOptions.HealthCheckIntervalMs = <span class="s">200</span>;
+settings.RequestSchedulerOptions.HealthCheckTimeoutMs = <span class="s">100</span>;
+settings.RequestSchedulerOptions.HealthCheckFailureThreshold = <span class="s">1</span>;
+settings.RequestSchedulerOptions.HealthCheckIdleOnly = <span class="kw">false</span>;  <span class="c">// 实验时强制周期心跳</span>
+settings.RequestSchedulerOptions.ReconnectDelayMs = <span class="s">50</span>;
+settings.RequestSchedulerOptions.MaxReconnectDelayMs = <span class="s">200</span>;
+settings.RequestSchedulerOptions.ReconnectBackoffMultiplier = <span class="s">2.0</span>;
+
+<span class="kw">bool</span> respond = <span class="kw">true</span>;
+settings.Transport.OnSend += data =&gt;
+{
+    <span class="kw">if</span> (Encoding.ASCII.GetString(data).Contains(<span class="s">"OVER"</span>) &amp;&amp; respond)
+        settings.Transport.EnqueueReceive(Encoding.ASCII.GetBytes(<span class="s">"255:F:OVER:V1.0:\0"</span>));
+};
+
+<span class="kw">using var</span> dpsex = <span class="kw">new</span> DPSEX(settings);
+dpsex.ConnectionStateChanged += (_, e) =&gt;
+    Console.WriteLine($<span class="s">"[{DateTime.Now:HH:mm:ss.fff}] {e.Previous} → {e.Current}"</span>);
+
+<span class="kw">await</span> dpsex.OpenAsync();   <span class="c">// Connecting → Verifying → Connected</span>
+<span class="c">// …等待心跳（日志中看到 OVER）…</span>
+respond = <span class="kw">false</span>;           <span class="c">// 模拟设备静默 → Faulted → 重连校验失败循环</span>
+<span class="c">// …确认出现 Faulted 后…</span>
+respond = <span class="kw">true</span>;            <span class="c">// 自动重连 → Verifying → Connected → OnReconnectedAsync 日志</span></pre>
+
+    <h3>日志与诊断</h3>
+    <ul class="clean">
+      <li><strong>通信日志（可注入）：</strong><code>DeviceBase.CommunicationLogger</code> 是 <code>ICommunicationLogger</code> 实例属性，默认 <code>HtmlFileCommunicationLogger.Instance</code> 适配既有静态 HTML 文件日志（输出到 <code>AppContext.BaseDirectory/logs/communication.html</code>，可用 <code>CommunicationLogger.LogDirectory</code>/<code>Enabled</code> 配置，旧静态类保留兼容）。可在构造后替换：<code>device.CommunicationLogger = new MyCommunicationLogger();</code> 实现结构化日志/测试捕获/集中日志，设备类代码无需修改（设备类内的 <code>CommunicationLogger.LogXxx(Name, ...)</code> 解析到该实例属性）。</li>
+      <li><strong>框架调度日志：</strong>可给 <code>DeviceCommSettings.LoggerFactory</code> 注入 <code>ILoggerFactory</code>（如控制台日志），查看 <code>[RequestScheduler]</code> 的状态迁移、心跳失败计数、退避重连等 Debug/Information 日志。</li>
+      <li><strong>状态观测：</strong><code>DeviceBase.ConnectionState</code> 可随时读取当前状态；<code>ConnectionStateChanged</code> 提供 <code>Previous / Current / Error</code>，处理器内不要阻塞。</li>
+    </ul>
+
+    <h3>使用注意事项</h3>
+    <ul class="clean">
+      <li><strong>串口默认值统一（三种预设）：</strong><code>SerialPortSettings</code> 构造默认（8N1、DTR/RTS 关闭、链路 10000/100）；<code>SerialPortSettings.CreateLegacy(...)</code>（DTR/RTS 开启、链路 5000/50、空分隔符，<code>DeviceBase</code> 旧串口构造统一委托此预设）；设备自定义预设（如 ConST171A 使用 DTR/RTS 关闭 + 15000/100 + 重连 2 次）。切换构造时务必显式保持设备参数。</li>
+      <li><strong>串口参数必须与设备一致：</strong><code>SerialPortSettings(portName, baudRate)</code> 默认是 8 数据位 / 1 停止位 / 无校验，且 <code>DtrEnable</code>、<code>RtsEnable</code> 为 false。若现场设备是 <code>4800 8N2 None</code>（如 DPSEX），必须显式写 <code>new SerialPortSettings("COM7", 4800, 8, StopBits.Two, Parity.None) { DtrEnable = true, RtsEnable = true, ... }</code>；否则会出现"发送了但设备完全不响应"的现象（日志中 <code>OVER</code> 探针超时无任何回包）。旧构造 <code>new DPSEX(port, baud, 8, StopBits.Two, Parity.None, address)</code> 默认开启 DTR/RTS，切换为 <code>SerialPortSettings</code> 时请手动保持一致的参数。</li>
+      <li>心跳默认关闭：必须同时配置 <code>EnableHealthMonitor = true</code> 且设备提供了探针（DPSEX 已实现 <code>OVER</code> 探针，默认 <code>DeviceBase.VerifyConnectionAsync</code> 返回 true）。</li>
+      <li>务必使用 <code>DPSEX(DeviceCommSettings settings)</code> 构造方式才能传入健康监测/重连配置；旧快捷构造函数使用默认调度配置（<code>EnableHealthMonitor=false</code>、<code>MaxConnectRetries=0</code>）。</li>
+      <li><code>HealthCheckIdleOnly</code> 默认 true：周期内有成功业务请求会跳过该次心跳；想观察固定周期心跳请设为 <code>false</code>。</li>
+      <li>探针超时优先级：单次心跳受 <code>HealthCheckTimeoutMs</code> 约束，<code>OpenAsync</code>/重连校验受 <code>VerifyTimeoutMs</code> 约束，均早于/不依赖 <code>DataLinkOptions.ReceiveTimeoutMs</code>；业务请求仍按链路层与 <code>RequestTimeoutMs</code> 控制超时。</li>
+      <li><code>OpenAsync</code> 校验失败会关闭连接并抛 <code>RequestConnectionException</code>：优先检查串口号/波特率/设备地址与协议参数。</li>
+      <li>重连成功后自动触发 <code>OnReconnectedAsync</code>（首次连接不触发）；<code>CloseAsync</code> 会重置该标记并停止心跳。</li>
+      <li>探针不要使用 <code>IsExistAsync</code> 式内容匹配：那是设备身份校验。</li>
+    </ul>
+  </section>
+
+  <!-- ───────────────────────── 8 ───────────────────────── -->
+  <section id="s8">
+    <h2><span class="num">8</span>改动索引 / 现状与待办</h2>
+    <table>
+      <thead><tr><th>文件</th><th>改动要点</th></tr></thead>
+      <tbody>
+        <tr><td><code>core/stack/DeviceLink.Transport/Implementations/SerialPortTransport.cs</code></td><td>断链标记、真实 <code>IsOpen</code>、IO 异常转 <code>ConnectionException</code>、重建前释放旧实例、未连接写失败</td></tr>
+        <tr><td><code>core/stack/DeviceLink.Transport/Implementations/TcpTransport.cs</code></td><td>EOF 检测、IO 异常转 <code>ConnectionException</code>、重建前清理旧 socket/stream、连接失败清理</td></tr>
+        <tr><td><code>core/stack/DeviceLink.Transport/Implementations/BluetoothTransport.cs</code></td><td>读/写异常标记断开并抛 <code>ConnectionException</code>、重建前清理、未连接写抛异常</td></tr>
+        <tr><td><code>core/stack/DeviceLink.Session/Contracts/ConnectionState.cs</code>、<code>IConnectionStateSource.cs</code>（新增，契约下沉）</td><td><code>ConnectionState</code> / <code>ConnectionStateChangedEventArgs</code> / <code>IConnectionStateSource</code> 归属 <code>DeviceLink.Requests</code>；<code>RequestScheduler</code> 与 <code>MqttSession</code> 共同实现</td></tr>
+        <tr><td><code>core/stack/DeviceLink.Session/Implementations/MqttSession.cs</code></td><td>实现 <code>IConnectionStateSource</code>：Connecting→Connected、异常断链 Faulted、Close Disconnected；重开前清理旧客户端；<code>DeviceBase</code> 对 MQTT 同样可观测状态与 <code>OnReconnectedAsync</code></td></tr>
+        <tr><td><code>core/pipeline/DeviceLink.Pipeline/RequestSchedulerOptions.cs</code></td><td>退避倍率/上限、校验超时、心跳配置、<code>GetReconnectDelayMs</code></td></tr>
+        <tr><td><code>core/pipeline/DeviceLink.Pipeline/RequestScheduler.cs</code>、<code>ConnectionStateMachine.cs</code>、<code>ConnectionHealthMonitor.cs</code></td><td>调度器实现 <code>IConnectionStateSource</code>；内部拆分为状态机与健康监测协作组件（<code>IConnectionHealthHost</code> 解耦）；移除 <code>AsyncLocal</code> 改用显式状态归属；连接失败包装、未送达判定收紧、退避、<code>ProbeAsync</code></td></tr>
+        <tr><td><code>core/stack/DeviceLink.DataLink/Implementations/DirectDataLink.cs</code></td><td>写入失败分类收紧：仅写前已知 <code>IsOpen=false</code> 抛 <code>RequestNotSentException</code>；写入中失败按结果未知上抛不重发</td></tr>
+        <tr><td><code>core/app/DeviceLink.DeviceBase/Models/DeviceCommSettings.cs</code></td><td>新增 <code>SerialPortSettings.CreateLegacy(...)</code> 统一旧串口预设；<code>DeviceBase</code> 旧串口构造委托该预设</td></tr>
+        <tr><td><code>core/app/DeviceLink.DeviceBase/Diagnostics/ICommunicationLogger.cs</code>（新增）</td><td>可注入日志契约 <code>ICommunicationLogger</code> + 默认 HTML 适配器 <code>HtmlFileCommunicationLogger</code>；<code>DeviceBase.CommunicationLogger</code> 实例属性可替换</td></tr>
+        <tr><td><code>core/app/DeviceLink.DeviceBase/DeviceBase.cs</code></td><td><code>VerifyConnectionAsync</code> / <code>SendProbeAsync</code> / <code>OnReconnectedAsync</code>、面向 <code>IConnectionStateSource</code> 订阅状态、<code>CommunicationLogger</code> 实例属性、非调度器通道校验</td></tr>
+        <tr><td><code>tests/DeviceLink.Tests/ConnectionHealthTests.cs</code>（新增）</td><td>16 个用例：退避、状态迁移、探针失败/超时、读阶段断链不重发、写入中失败不重发、心跳自动重连、<code>OnReconnectedAsync</code>、TCP 对端关闭、串口未连接写、DPSEX OVER 探针与心跳/重连全流程、非调度器通道状态源、日志注入</td></tr>
+        <tr><td><code>tests/DeviceLink.Tests/SerialSettingsDefaultsTests.cs</code>（新增）</td><td>4 个用例：<code>SerialPortSettings</code> 默认值、<code>CreateLegacy</code> 预设值/显式覆盖/实例隔离</td></tr>
+        <tr><td><code>devices/DeviceLink.Device.DPSEX/DPSEXBase.cs</code>（示例设备）</td><td>重写 <code>VerifyConnectionAsync</code>（OVER 只读探针 + 成功标记校验）与 <code>OnReconnectedAsync</code>（重连恢复日志），作为完整流程实验对象</td></tr>
+        <tr><td><code>tests/DeviceLink.Tests/Helpers/LoopbackSettings.cs</code></td><td>透传 <code>DataLinkOptions</code> / <code>RequestSchedulerOptions</code></td></tr>
+        <tr><td>模块 README（DeviceBase/Pipeline/Session/DataLink/Transport）与 <code>docs/架构概述.md</code>、<code>docs/OSI层次归属.md</code>、<code>docs/DeviceLink连接方式总览.html</code>、<code>docs/串口断线检测方案分析.html</code></td><td>同步职责拆分/连接状态契约/写失败分类/串口预设/日志注入/依赖矩阵/OSI 特例说明（RawFrameChannel 帧边界回调）并修正过时示例</td></tr>
+      </tbody>
+    </table>
+
+    <h3>当前现状与待办</h3>
+    <ul class="clean">
+      <li><span class="tag opt">默认关闭</span> <code>EnableHealthMonitor</code> 默认 false、<code>VerifyConnectionAsync</code> 默认 true：现有设备与测试零回归；需要时按设备配置开启并重写探针。</li>
+      <li><span class="tag opt">示例已实现</span> DPSEX 已重写 <code>VerifyConnectionAsync</code>（OVER 探针）与 <code>OnReconnectedAsync</code>，可直接用于完整流程实验；其他设备类按上文候选方法补充。</li>
+      <li><span class="tag ok">已统一</span> 串口默认值已收口为 <code>SerialPortSettings</code> 标准构造 / <code>CreateLegacy</code> 预设 / 设备自定义预设；旧 <code>DeviceBase</code> 串口构造只委托 <code>CreateLegacy</code>（行为不变）。</li>
+      <li><span class="tag ok">已收紧</span> 写阶段“未送达”分类：仅写前已知 <code>IsOpen=false</code> 归为未送达；写入中失败按结果未知不重发。缺陷修复测试：<code>Scheduler_MidWriteFailure_IsNotResent_AndFaults</code>。</li>
+      <li><span class="tag ok">已统一</span> 连接状态契约下沉到 <code>DeviceLink.Requests</code>（<code>IConnectionStateSource</code>），<code>RequestScheduler</code> 与 <code>MqttSession</code> 共同实现；上行 <code>DeviceBase</code> 不再区分调度器/MQTT。</li>
+      <li><span class="tag ok">已拆分</span> 调度器内部职责：<code>ConnectionStateMachine</code>（状态/事件）、<code>ConnectionHealthMonitor</code>（心跳/退避重连）、<code>RequestScheduler</code>（串行化/锁/探针执行）；移除 <code>AsyncLocal</code> 隐式标记。</li>
+      <li><span class="tag ok">已注入</span> 通信日志改为可注入 <code>ICommunicationLogger</code>（默认 <code>HtmlFileCommunicationLogger</code> 兼容旧 HTML 文件日志，替换 <code>device.CommunicationLogger</code> 即可接入结构化日志/测试捕获）。</li>
+      <li><span class="tag warn">跨平台约束</span> WMI（<code>Win32_PnPEntity</code> 状态）与 COM 口漂移重定位未纳入核心库；如需可在 Windows 宿主侧作为可选能力接入。</li>
+      <li><span class="tag warn">USB</span> <code>UsbTransport</code>/<code>UsbOptions</code> TODO 占位实现已删除；如实现应做成 L1 适配器（USB 包/事务/传输类型由 OS 驱动完成，不属 OSI L4）。</li>
+      <li><span class="tag opt">MQTT</span> 保持协议自身 KeepAlive；<code>MqttSession</code> 已实现 <code>IConnectionStateSource</code>（统一状态观测与 <code>OnReconnectedAsync</code>），不套用 <code>RequestScheduler</code> 的心跳与自动重连。</li>
+      <li><strong>验证结果：</strong>解决方案构建 0 警告 0 错误；<code>DeviceLink.Tests</code> 131/131 通过（2026-12-25 Core 链路清理——删除 Layering/OSI 校验组件族、UDP/Zigbee 传输、FixedLength/LengthPrefixed 帧策略、ModbusTcpCodec、Response 等——之后的全量回归，含连接健康、串口默认值锁定、写入失败分类、MQTT 状态契约与日志注入用例）。</li>
+    </ul>
+  </section>
+
+  <footer>
+    DeviceLink 连接方式与连接健康机制总览 · 本地自包含 HTML · 2026-12-25
+  </footer>
+</div>
+</body>
+</html>

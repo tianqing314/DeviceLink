@@ -230,6 +230,42 @@ namespace DeviceLink.DeviceBase
             };
         }
 
+        /// <summary>
+        /// 旧版串口构造预设（保持历史行为）：DTR/RTS 开启、链路层默认超时 5000/50、默认空分隔符。
+        ///
+        /// 本预设仅用于 <see cref="DeviceBase"/> 的旧串口构造函数与需要兼容旧行为的调用方；
+        /// 新代码请直接使用 <see cref="SerialPortSettings"/> 构造函数并显式指定串口参数
+        /// （默认 8N1、DTR/RTS 关闭、链路超时 10000/100）。
+        /// </summary>
+        /// <param name="portName">串口名称</param>
+        /// <param name="baudRate">波特率</param>
+        /// <param name="dataBits">数据位</param>
+        /// <param name="stopBits">停止位</param>
+        /// <param name="parity">校验位</param>
+        /// <param name="frameStrategy">帧策略（可选）</param>
+        /// <param name="delimiter">帧分隔符；null 时为空数组，由协议推导</param>
+        /// <param name="dataLinkOptions">链路配置；null 时使用默认值（5000/50）</param>
+        /// <returns>旧版串口配置预设</returns>
+        public static SerialPortSettings CreateLegacy(
+            string portName,
+            int baudRate,
+            int dataBits,
+            StopBits stopBits,
+            Parity parity,
+            IFrameStrategy? frameStrategy = null,
+            byte[]? delimiter = null,
+            DataLinkOptions? dataLinkOptions = null)
+        {
+            return new SerialPortSettings(portName, baudRate, dataBits, stopBits, parity)
+            {
+                DtrEnable = true,
+                RtsEnable = true,
+                FrameStrategy = frameStrategy,
+                Delimiter = delimiter ?? Array.Empty<byte>(),
+                DataLinkOptions = dataLinkOptions ?? new DataLinkOptions()
+            };
+        }
+
         /// <inheritdoc/>
         protected internal override void SetFrameStrategy(IFrameStrategy frameStrategy)
         {

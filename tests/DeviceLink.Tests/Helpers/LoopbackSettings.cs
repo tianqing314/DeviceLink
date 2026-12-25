@@ -47,10 +47,15 @@ namespace DeviceLink.Tests.Helpers
             // 会让 SCPI 用例靠"空闲超时返回半帧"侥幸通过，等于把分帧错误掩盖掉了。
             var builder = new CommunicationPipelineBuilder()
                 .UseTransport(Transport)
+                .UseDataLinkOptions(DataLinkOptions)
+                .UseRequestSchedulerOptions(RequestSchedulerOptions)
                 .UseProtocol(codec);
 
             if (!ProtocolRegistry.IsRegistered(codec) && codec is not IFramedProtocol)
                 builder.UseDataLink(new DelimiterFrameStrategy(Delimiter));
+
+            if (LoggerFactory != null)
+                builder.UseLoggerFactory(LoggerFactory);
 
             return builder.Build();
         }

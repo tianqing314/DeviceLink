@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>串口断线检测方案分析 · DeviceLink 架构应用评估</title>
+<style>
+  :root{
+    --bg:#f6f8fb; --card:#ffffff; --ink:#1b2430; --muted:#5b6878;
+    --line:#e2e8f0; --blue:#2563eb; --blue-soft:#eff6ff;
+    --green:#0f9d58; --green-soft:#ecfdf3;
+    --amber:#b45309; --amber-soft:#fffbeb;
+    --red:#c0392b; --red-soft:#fef2f2;
+    --violet:#6d28d9; --violet-soft:#f5f3ff;
+    --mono:"Cascadia Code","Consolas","SFMono-Regular",Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    line-height:1.7; -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1120px; margin:0 auto; padding:32px 24px 64px}
+  header.hero{
+    background:linear-gradient(135deg,#1e3a8a 0%,#2563eb 55%,#3b82f6 100%);
+    color:#fff; border-radius:18px; padding:34px 36px; margin-bottom:28px;
+    box-shadow:0 12px 30px rgba(37,99,235,.18);
+  }
+  .hero .eyebrow{font-size:12px; letter-spacing:.14em; text-transform:uppercase; opacity:.82; margin-bottom:10px}
+  .hero h1{margin:0 0 12px; font-size:28px; line-height:1.35; font-weight:700}
+  .hero p{margin:0; opacity:.92; max-width:900px}
+  .hero .meta{display:flex; flex-wrap:wrap; gap:10px 22px; margin-top:18px; font-size:13px; opacity:.88}
+  .hero .meta a{color:#dbeafe; text-decoration:underline}
+  .hero .meta strong{color:#fff; font-weight:600}
+  nav.toc{
+    background:var(--card); border:1px solid var(--line); border-radius:14px;
+    padding:18px 22px; margin-bottom:26px;
+  }
+  nav.toc h2{margin:0 0 10px; font-size:14px; color:var(--muted); letter-spacing:.08em; text-transform:uppercase}
+  nav.toc ul{margin:0; padding:0; list-style:none; display:flex; flex-wrap:wrap; gap:8px 10px}
+  nav.toc a{
+    display:inline-block; padding:6px 12px; border-radius:999px; font-size:13px;
+    background:#f1f5f9; color:#334155; text-decoration:none; border:1px solid transparent;
+  }
+  nav.toc a:hover{background:var(--blue-soft); border-color:#bfdbfe; color:var(--blue)}
+  section{
+    background:var(--card); border:1px solid var(--line); border-radius:16px;
+    padding:26px 30px; margin-bottom:22px; box-shadow:0 2px 8px rgba(15,23,42,.04);
+  }
+  section > h2{
+    margin:0 0 16px; font-size:20px; display:flex; align-items:center; gap:12px;
+  }
+  section > h2 .num{
+    display:inline-flex; align-items:center; justify-content:center;
+    width:30px; height:30px; border-radius:9px; background:var(--blue-soft);
+    color:var(--blue); font-size:14px; font-weight:700; flex:none;
+  }
+  h3{font-size:15px; margin:22px 0 10px; color:#0f172a}
+  p{margin:10px 0}
+  code{font-family:var(--mono); font-size:.88em; background:#f1f5f9; color:#0f172a; padding:1px 6px; border-radius:5px; border:1px solid #e2e8f0}
+  .path{font-family:var(--mono); font-size:.84em; background:#f8fafc; border:1px solid #e2e8f0; padding:1px 6px; border-radius:5px; color:#334155; white-space:nowrap}
+  .cards{display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:14px; margin:6px 0 4px}
+  .card{border:1px solid var(--line); border-radius:12px; padding:16px 18px; background:#fff}
+  .card .k{font-size:12px; color:var(--muted); letter-spacing:.06em; text-transform:uppercase; margin-bottom:6px}
+  .card .v{font-size:15px; font-weight:600}
+  .card .d{font-size:13px; color:var(--muted); margin-top:4px}
+  .card.blue{border-color:#cfe0fb; background:var(--blue-soft)}
+  .card.green{border-color:#bbe5cf; background:var(--green-soft)}
+  .card.amber{border-color:#f6dfa8; background:var(--amber-soft)}
+  .card.red{border-color:#f5c2c0; background:var(--red-soft)}
+  .card.violet{border-color:#ddd6fe; background:var(--violet-soft)}
+  table{width:100%; border-collapse:collapse; margin:14px 0; font-size:13.5px}
+  th,td{border:1px solid var(--line); padding:10px 12px; text-align:left; vertical-align:top}
+  th{background:#f8fafc; font-weight:600; color:#0f172a; white-space:nowrap}
+  tbody tr:nth-child(even){background:#fbfdff}
+  .tag{
+    display:inline-block; font-size:11.5px; font-weight:700; padding:2px 9px; border-radius:999px;
+    border:1px solid transparent; white-space:nowrap;
+  }
+  .tag.l1{background:#eff6ff; color:#1d4ed8; border-color:#bfdbfe}
+  .tag.l2{background:#ecfdf3; color:#047857; border-color:#a7f3d0}
+  .tag.infra{background:#f5f3ff; color:#6d28d9; border-color:#ddd6fe}
+  .tag.l7{background:#fffbeb; color:#b45309; border-color:#fde68a}
+  .tag.opt{background:#f1f5f9; color:#475569; border-color:#cbd5e1}
+  .tag.ok{background:#ecfdf3; color:#047857; border-color:#a7f3d0}
+  .tag.gap{background:#fef2f2; color:#b91c1c; border-color:#fecaca}
+  .flow{
+    display:flex; flex-direction:column; gap:0; margin:16px 0 4px;
+    border:1px solid var(--line); border-radius:12px; overflow:hidden;
+  }
+  .flow .step{
+    display:grid; grid-template-columns:34px 1fr; gap:12px; padding:13px 16px;
+    background:#fff; border-bottom:1px solid var(--line); position:relative;
+  }
+  .flow .step:last-child{border-bottom:none; background:var(--red-soft)}
+  .flow .step .n{
+    width:26px; height:26px; border-radius:50%; background:#e2e8f0; color:#334155;
+    display:flex; align-items:center; justify-content:center; font-size:12.5px; font-weight:700; margin-top:1px;
+  }
+  .flow .step:last-child .n{background:var(--red); color:#fff}
+  .flow .step .t{font-weight:600; margin-bottom:2px}
+  .flow .step .x{font-size:13px; color:var(--muted)}
+  .flow .step .loc{font-size:12px; margin-top:4px; color:#64748b; font-family:var(--mono)}
+  .answer{
+    border-left:4px solid var(--red); background:var(--red-soft);
+    padding:12px 16px; border-radius:0 10px 10px 0; margin:14px 0;
+  }
+  .answer strong{color:#991b1b}
+  ul.clean{margin:8px 0; padding-left:20px}
+  ul.clean li{margin:7px 0}
+  .phase{
+    border:1px solid var(--line); border-radius:14px; padding:18px 20px; margin:14px 0;
+    background:#fff;
+  }
+  .phase .head{display:flex; align-items:center; gap:10px; margin-bottom:8px; flex-wrap:wrap}
+  .phase .prio{
+    font-size:12px; font-weight:700; padding:3px 10px; border-radius:8px; color:#fff;
+  }
+  .phase.p0{border-color:#f5c2c0; background:#fffafa}
+  .phase.p0 .prio{background:#c0392b}
+  .phase.p1{border-color:#cfe0fb; background:#fbfdff}
+  .phase.p1 .prio{background:#2563eb}
+  .phase.p2{border-color:#ddd6fe; background:#fcfbff}
+  .phase.p2 .prio{background:#6d28d9}
+  .phase.p3{border-color:#cbd5e1; background:#fbfcfd}
+  .phase.p3 .prio{background:#475569}
+  .phase .title{font-weight:600}
+  .phase .where{font-size:12px; color:var(--muted); font-family:var(--mono)}
+  pre.code{
+    background:#0f172a; color:#e2e8f0; border-radius:12px; padding:16px 18px;
+    overflow:auto; font-family:var(--mono); font-size:12.5px; line-height:1.65; margin:12px 0;
+  }
+  pre.code .c{color:#94a3b8}
+  pre.code .kw{color:#93c5fd}
+  .note{
+    border:1px dashed #cbd5e1; background:#f8fafc; border-radius:10px;
+    padding:12px 16px; font-size:13px; color:var(--muted); margin:14px 0;
+  }
+  .conclusion{
+    background:linear-gradient(135deg,#ecfdf3,#f0fdf4); border:1px solid #a7f3d0;
+    border-radius:14px; padding:18px 22px; margin-top:8px;
+  }
+  footer{color:var(--muted); font-size:12.5px; text-align:center; padding-top:18px}
+  @media (max-width:720px){
+    .wrap{padding:18px 12px 40px}
+    header.hero{padding:24px 20px} .hero h1{font-size:22px}
+    section{padding:20px 16px}
+    .path{white-space:normal; word-break:break-all}
+  }
+  @media print{
+    body{background:#fff} .wrap{max-width:none; padding:0}
+    section, nav.toc, .card, .phase{box-shadow:none; break-inside:avoid}
+    header.hero{background:#1e3a8a !important; -webkit-print-color-adjust:exact; print-color-adjust:exact}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="eyebrow">架构评估简报 · DeviceLink</div>
+    <h1>串口“假连接”检测方案分析<br>与 DeviceLink 架构应用评估</h1>
+    <p>基于文章《C#串口通信避坑指南：为什么 IsOpen 不靠谱？5 种更可靠的断线检测方法》，对照 DeviceLink 现有 L1/L2/调度器/设备层实现，给出差距、失效链证据与分层落地方案。</p>
+    <div class="meta">
+      <span><strong>来源：</strong><a href="https://blog.csdn.net/weixin_29264201/article/details/158714270" target="_blank" rel="noopener">CSDN 158714270</a>（原页有安全验证，内容取自移动版）</span>
+      <span><strong>分析范围：</strong>core / devices / docs</span>
+      <span><strong>结论：</strong>先修 L1 僵尸连接，再补调度器状态机与设备层心跳</span>
+    </div>
+  </header>
+
+  <nav class="toc" aria-label="目录">
+    <h2>目录</h2>
+    <ul>
+      <li><a href="#s1">1 文章核心要点</a></li>
+      <li><a href="#s2">2 五法对照现状</a></li>
+      <li><a href="#s3">3 关键发现：僵尸连接失效链</a></li>
+      <li><a href="#s4">4 分层落地方案 P0–P3</a></li>
+      <li><a href="#s5">5 架构红线与误用</a></li>
+      <li><a href="#s6">6 建议验证用例</a></li>
+      <li><a href="#s7">7 结论</a></li>
+      <li><a href="#s8">8 实施状态</a></li>
+    </ul>
+  </nav>
+
+  <section id="s1">
+    <h2><span class="num">1</span>文章核心要点</h2>
+    <div class="cards">
+      <div class="card blue">
+        <div class="k">问题根因</div>
+        <div class="v">IsOpen ≠ 链路连通</div>
+        <div class="d">仅表示软件端口对象已打开；热插拔、掉电、驱动异常、COM 重编号时可能长期为 true。</div>
+      </div>
+      <div class="card green">
+        <div class="k">主动检测</div>
+        <div class="v">心跳 + 超时</div>
+        <div class="d">双向功能验证，准确性最高；需用协议允许的无害查询指令，避免干扰业务数据流。</div>
+      </div>
+      <div class="card amber">
+        <div class="k">被动检测</div>
+        <div class="v">看门狗</div>
+        <div class="d">长时间无数据判静默；但设备空闲也是“无数据”，不能单独用于请求/响应设备。</div>
+      </div>
+      <div class="card violet">
+        <div class="k">综合方案</div>
+        <div class="v">状态机 + 重连框架</div>
+        <div class="d">Disconnected / Connecting / Connected / Verifying / Faulted；指数退避、资源清理、上下文恢复。</div>
+      </div>
+      <div class="card">
+        <div class="k">OS 层手段</div>
+        <div class="v">端口轮询 + 试探 IO</div>
+        <div class="d">GetPortNames + DiscardInBuffer 等触发底层 IO；可捕获僵尸连接，有侵入协议的风险。</div>
+      </div>
+      <div class="card">
+        <div class="k">硬件层手段</div>
+        <div class="v">WMI 状态查询</div>
+        <div class="d">仅 Windows；粒度粗、速度慢，仅适合判断物理拔除/驱动异常，不宜高频循环。</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="s2">
+    <h2><span class="num">2</span>文章五种方法对当前架构的适用性</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>文章方法</th>
+          <th>本质</th>
+          <th>DeviceLink 当前对应</th>
+          <th>差距 / 缺口</th>
+          <th>应归属层</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>① 心跳 + 超时</td>
+          <td>协议级主动功能验证</td>
+          <td>无主动检测</td>
+          <td>需新增；只能由设备层提供幂等读命令，调度器负责定时触发</td>
+          <td><span class="tag l7">L7 设备层</span> + <span class="tag infra">调度器</span></td>
+        </tr>
+        <tr>
+          <td>② 端口轮询 + 试探 IO</td>
+          <td>OS 层存在性 + 触发底层 IO 异常</td>
+          <td><code>ClearReceiveBufferAsync</code> 已用 <code>DiscardInBuffer</code></td>
+          <td>只在收发时被动感知；无端口存在性检查，无显式探测接口</td>
+          <td><span class="tag l1">L1 传输层</span></td>
+        </tr>
+        <tr>
+          <td>③ 看门狗</td>
+          <td>被动静默监测</td>
+          <td>无</td>
+          <td>请求/响应设备空闲即静默，单独用会误判；需与 ① 组合</td>
+          <td><span class="tag infra">调度器</span>（辅助）</td>
+        </tr>
+        <tr>
+          <td>④ WMI <code>Win32_PnPEntity</code></td>
+          <td>硬件层状态</td>
+          <td>无</td>
+          <td>仅 Windows、慢、粒度粗，需新增 <code>System.Management</code> 依赖</td>
+          <td><span class="tag opt">可选诊断组件</span></td>
+        </tr>
+        <tr>
+          <td>⑤ 状态机 + 重连框架</td>
+          <td>生命周期自愈</td>
+          <td><code>RequestScheduler</code> 有简版：<code>MaxConnectRetries</code> / <code>ReconnectDelayMs</code> / <code>ReconnectOnFailure</code></td>
+          <td>无状态枚举、无状态事件、无指数退避、无健康监测、无重连后上下文恢复</td>
+          <td><span class="tag infra">Pipeline 基础设施</span></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="note">
+      关键约束：<code>RequestScheduler</code> 在文档中定位为“应用层基础设施（串行化 / 连接生命周期 / 安全重连）”，不参与协议层校验，也不应给无会话协议强行补 L5。因此状态机与退避的落点是调度器，而心跳指令的语义必须留在 L7。
+    </div>
+  </section>
+
+  <section id="s3">
+    <h2><span class="num">3</span>关键发现：僵尸连接在当前代码里“无法自愈”</h2>
+    <p>当前 <code>IsOpen</code> 直接透传 <code>SerialPort</code> 的软状态，而底层 IO 异常不会将其置为断线。断线后的调用链如下：</p>
+    <div class="flow">
+      <div class="step">
+        <div class="n">1</div>
+        <div class="t">物理链路断开（USB 拔出 / 设备掉电），但 <code>SerialPort.IsOpen</code> 仍为 true</div>
+        <div class="x">文章指出的“假连接”正是这种状态。</div>
+        <div class="loc">core/stack/DeviceLink.Transport/Implementations/SerialPortTransport.cs:60</div>
+      </div>
+      <div class="step">
+        <div class="n">2</div>
+        <div class="t"><code>DirectDataLink.EnsureConnectedAsync</code> 看到 <code>IsOpen == true</code>，跳过重连</div>
+        <div class="x">连接只有在 <code>!IsOpen</code> 时才会尝试 <code>ConnectAsync</code>。</div>
+        <div class="loc">core/stack/DeviceLink.DataLink/Implementations/DirectDataLink.cs:335–355</div>
+      </div>
+      <div class="step">
+        <div class="n">3</div>
+        <div class="t"><code>WriteAsync / ReadAsync</code> 触发底层 IO 异常，被包成泛化 <code>TransportException</code></div>
+        <div class="x">不标记连接失效，也不抛出 <code>ConnectionException</code>。</div>
+        <div class="loc">SerialPortTransport.cs:136–139、154–158</div>
+      </div>
+      <div class="step">
+        <div class="n">4</div>
+        <div class="t"><code>RequestScheduler</code> 无法识别“未送达”，映射为普通 <code>RequestException</code></div>
+        <div class="x">它只认 <code>RequestNotSentException</code> / <code>ConnectionException</code>。</div>
+        <div class="loc">core/pipeline/DeviceLink.Pipeline/RequestScheduler.cs:156–159、188–200</div>
+      </div>
+      <div class="step">
+        <div class="n">5</div>
+        <div class="t"><code>DeviceBase</code> 视为“可重试瞬时错误”，按幂等读重试 3 次</div>
+        <div class="x">非连接类的 <code>RequestException</code> 被判定为可重试。</div>
+        <div class="loc">core/app/DeviceLink.DeviceBase/DeviceBase.cs:492–504</div>
+      </div>
+      <div class="step">
+        <div class="n">6</div>
+        <div class="t">链路始终不重建，请求持续失败至进程重启</div>
+        <div class="x">即使配置了 <code>MaxConnectRetries</code> 也不会触发；<code>ReconnectOnFailure</code> 默认 false。</div>
+        <div class="loc">core/pipeline/DeviceLink.Pipeline/RequestSchedulerOptions.cs:26、36</div>
+      </div>
+    </div>
+    <div class="answer">
+      <strong>结论：</strong>只要 L1 的“连接真实性”不修复，文章里的心跳、看门狗、状态机都无从发挥——上层拿不到正确的断线信号。
+    </div>
+    <h3>附带发现</h3>
+    <ul class="clean">
+      <li><span class="path">SerialPortTransport.cs:65–84</span>：<code>ConnectAsync</code> 在 <code>IsOpen</code> 为 false 时直接新建 <code>SerialPort</code>，未先关闭/释放旧实例，异常路径存在句柄泄漏风险（文章强调重连前必须 <code>Close + Dispose</code>）。</li>
+      <li><code>RequestScheduler.ReconnectOnFailure</code> 默认 false，超时后不会主动关闭可能已半开的连接；串口场景建议根据设备配置评估是否默认开启。</li>
+    </ul>
+  </section>
+
+  <section id="s4">
+    <h2><span class="num">4</span>分层落地方案（P0 → P3）</h2>
+
+    <div class="phase p0">
+      <div class="head">
+        <span class="prio">P0 · 优先</span>
+        <span class="title">L1 连接真实状态加固</span>
+        <span class="where">SerialPortTransport.cs</span>
+      </div>
+      <ul class="clean">
+        <li>增加链路断开标记（如 <code>_linkBroken</code>）：<code>ReadAsync / WriteAsync / ClearReceiveBufferAsync</code> 捕获 <code>IOException / InvalidOperationException / UnauthorizedAccessException</code> 时置位并安全释放端口。</li>
+        <li>将上述异常抛出为 <code>ConnectionException</code>（而非泛化 <code>TransportException</code>），让上层正确识别“连接失效 / 请求未送达”。</li>
+        <li><code>IsOpen</code> 改为 <code>_serialPort?.IsOpen == true &amp;&amp; !_linkBroken</code>，使僵尸连接暴露为 <code>false</code>，现有 <code>EnsureConnectedAsync</code> 与 <code>WriteFrameAsync</code> 的未送达判定恢复生效。</li>
+        <li><code>ConnectAsync</code> 重建前先 <code>Close + Dispose</code> 旧实例；可选先校验 <code>SerialPort.GetPortNames()</code> 包含目标端口。</li>
+        <li>可选：新增可选接口 <code>IPhysicalLinkProbe</code>，提供端口存在性 / 试探 IO 检测；探测必须在链路信号量内，且不能放在 <code>IsOpen</code> 热路径中。</li>
+      </ul>
+    </div>
+
+    <div class="phase p1">
+      <div class="head">
+        <span class="prio">P1</span>
+        <span class="title">调度器状态机 + 指数退避 + 状态事件</span>
+        <span class="where">RequestScheduler.cs / RequestSchedulerOptions.cs</span>
+      </div>
+      <ul class="clean">
+        <li>引入 <code>ConnectionState { Disconnected, Connecting, Connected, Verifying, Faulted }</code>，并对外提供 <code>ConnectionStateChanged</code> 事件（可由 <code>DeviceBase</code> 透出）。</li>
+        <li>重连间隔支持指数退避：以 <code>ReconnectDelayMs</code> 为基数，新增倍率与上限配置，连接成功后重置。</li>
+        <li>保持既有安全语义：重连重发仍只在“请求确定未送达”时进行；不改写命令不自动重发、<code>RetryOptions</code> 只管幂等读的职责划分。</li>
+        <li>记录最后成功收发时间作为被动看门狗；仅在启用主动心跳时参与判定。MQTT 已自带 <code>KeepAliveSeconds</code>，不重复实现。</li>
+        <li>保持默认值兼容（<code>MaxConnectRetries = 0</code> 时行为不变）。</li>
+      </ul>
+    </div>
+
+    <div class="phase p2">
+      <div class="head">
+        <span class="prio">P2</span>
+        <span class="title">设备层提供心跳命令 + 重连后上下文恢复</span>
+        <span class="where">DeviceBase + 各设备类</span>
+      </div>
+      <ul class="clean">
+        <li>心跳是协议语义，必须由设备类提供。建议在 <code>DeviceBase</code> 增加可配置健康探测钩子，执行单次尝试（不走 <code>RetryOptions</code> 的 3 次放大）：</li>
+      </ul>
+      <pre class="code"><span class="kw">protected virtual</span> Task&lt;<span class="kw">bool</span>&gt; ProbeHealthAsync(CancellationToken ct)
+    =&gt; Task.FromResult(<span class="kw">true</span>);   <span class="c">// 设备类提供幂等读命令作为心跳</span></pre>
+      <ul class="clean">
+        <li>示例：ConST171A 用无害查询（压力/版本）、PS02 读固件版本/模块序列号、Modbus 读状态寄存器。</li>
+        <li>新增 <code>OnReconnectedAsync</code> 虚方法 / 事件，供设备类重新下发掉电丢失的配置（PS02 的 OWI 模式、Modbus 只写配置、SCPI 模式等）。</li>
+        <li>探测失败仅驱动连接状态机（<code>Faulted</code> → 重连），不应误报为业务失败。</li>
+      </ul>
+    </div>
+
+    <div class="phase p3">
+      <div class="head">
+        <span class="prio">P3 · 可选</span>
+        <span class="title">现场增强（不进默认路径）</span>
+        <span class="where">平台特定组件 / 设备配置</span>
+      </div>
+      <ul class="clean">
+        <li>WMI 探测：仅 Windows 桌面工装场景（USB 转串口频繁插拔）作为可选诊断组件；引入 <code>System.Management</code> 需限定目标框架，禁止高频轮询。</li>
+        <li>COM 口漂移：USB 重插后 COM 号变化时自动重定位（按 VID/PID 或端口列表差分）；属于策略层，不下沉到 L1。</li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="s5">
+    <h2><span class="num">5</span>架构红线与需要避免的误用</h2>
+    <table>
+      <thead>
+        <tr><th>禁止事项</th><th>原因 / 依据</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>把心跳命令塞进 <code>SerialPortTransport</code></td>
+          <td>L1 红线“不做重试、命令语义”（<code>docs/OSI层次归属.md:49</code>），且会让传输层感知协议。</td>
+        </tr>
+        <tr>
+          <td>把重试/重连放进 <code>DirectDataLink</code></td>
+          <td>L2 红线“不做重试、请求-响应配对”（<code>:50</code>）；文档迁移项 M1 已明确重试上移到应用层。</td>
+        </tr>
+        <tr>
+          <td>仅用看门狗判断断线</td>
+          <td>请求/响应型设备空闲即静默，单独使用会误判；必须“主动心跳 + 被动看门狗”组合。</td>
+        </tr>
+        <tr>
+          <td>放宽写命令自动重发</td>
+          <td>破坏“确定未送达”语义；<code>RequestNotSentException / ConnectionException</code> 仍是唯一判据。</td>
+        </tr>
+        <tr>
+          <td>在 <code>IsOpen</code> 热路径同步做 WMI / 端口枚举</td>
+          <td>属性会被频繁读取，阻塞/慢速查询会拖垮通信循环；探测应显式且限频。</td>
+        </tr>
+        <tr>
+          <td>为 WMI 引入跨平台强制依赖</td>
+          <td><code>System.Management</code> 仅 Windows；其他平台构建与运行不应受影响。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section id="s6">
+    <h2><span class="num">6</span>建议验证用例（实施时）</h2>
+    <table>
+      <thead>
+        <tr><th>层次</th><th>用例</th><th>断言</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>传输层</td>
+          <td>模拟 <code>IsOpen = true</code> 但读写抛 <code>IOException</code> 的假传输/端口</td>
+          <td><code>IsOpen</code> 变为 <code>false</code>，抛出 <code>ConnectionException</code></td>
+        </tr>
+        <tr>
+          <td>链路 + 调度层</td>
+          <td>僵尸连接后首次请求，<code>MaxConnectRetries &gt; 0</code></td>
+          <td>判定为“未送达”，重连后重发成功；退避间隔符合配置</td>
+        </tr>
+        <tr>
+          <td>状态事件</td>
+          <td>连接→验证→断开→重连</td>
+          <td><code>ConnectionStateChanged</code> 迁移顺序正确，成功后重置退避</td>
+        </tr>
+        <tr>
+          <td>心跳</td>
+          <td>配置探测委托 / 未配置探测委托</td>
+          <td>配置时定时校验、失败进 <code>Faulted</code>；未配置时行为与当前完全一致</td>
+        </tr>
+        <tr>
+          <td>上下文恢复</td>
+          <td>连接重建</td>
+          <td><code>OnReconnectedAsync</code> 仅在重连时调用一次</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="note">
+      同步更新文档：<code>docs/架构概述.md</code> §3/§4 与 <code>docs/OSI层次归属.md</code> §3/§10 的选项表与职责说明。
+    </div>
+  </section>
+
+  <section id="s7">
+    <h2><span class="num">7</span>结论</h2>
+    <div class="conclusion">
+      <p style="margin-top:0">文章的价值不在 WMI 或看门狗本身，而在一条主线：<strong>IsOpen 不可信 → 连接需要真实状态机 → 重连需要退避与上下文恢复</strong>。</p>
+      <p style="margin-bottom:0">当前架构已经把重试/重连职责上移到 <code>RequestScheduler</code>，最合适的接入顺序是：<strong>P0 先修 <code>SerialPortTransport</code> 的僵尸连接状态与异常类型（解决无法自愈的硬伤）→ P1 在调度器补状态机/退避/事件 → P2 由设备层提供心跳命令与重连后恢复钩子 → WMI 与 COM 重定位仅作可选诊断层。</strong> 上述 P0–P2 框架能力已落地，实施状态见第 8 节。</p>
+    </div>
+  </section>
+
+  <section id="s8">
+    <h2><span class="num">8</span>实施状态（2026-12-25）</h2>
+    <div class="cards">
+      <div class="card green">
+        <div class="k">P0 · 已完成</div>
+        <div class="v">L1 传输层断链加固</div>
+        <div class="d"><code>SerialPortTransport</code> / <code>TcpTransport</code> / <code>BluetoothTransport</code>：底层 IO 断链即标记 <code>IsOpen=false</code> 并抛 <code>ConnectionException</code>；TCP 识别对端关闭 EOF；重连前释放旧连接资源。</div>
+      </div>
+      <div class="card blue">
+        <div class="k">P1 · 已完成</div>
+        <div class="v">调度器状态机 / 退避 / 健康监测</div>
+        <div class="d"><code>ConnectionState</code> 与 <code>ConnectionStateChanged</code> 事件；<code>RequestSchedulerOptions</code> 新增重连退避倍率/上限、校验超时与心跳配置；连接建立失败统一包装为 <code>RequestNotSentException</code>，读阶段断链不重发；可选心跳与自动重连。</div>
+      </div>
+      <div class="card violet">
+        <div class="k">P2 · 已完成（框架层）</div>
+        <div class="v">功能校验与重连恢复钩子</div>
+        <div class="d"><code>DeviceBase.VerifyConnectionAsync</code> / <code>SendProbeAsync</code> / <code>OnReconnectedAsync</code>；构造时自动接入调度器探针；非调度器通道（如 MQTT 会话）在 <code>OpenAsync</code> 补校验。各设备类按需重写探针（默认不校验保持兼容）。</div>
+      </div>
+      <div class="card">
+        <div class="k">P3 · 未纳入核心</div>
+        <div class="v">WMI / COM 重定位</div>
+        <div class="d">因需保持跨平台，WMI 与 <code>System.Management</code> 不进入核心库；后续可作为可选 Windows 组件通过探针接口注入。</div>
+      </div>
+    </div>
+    <p style="margin-top:14px">验证：解决方案构建 0 警告 0 错误；<code>DeviceLink.Tests</code> 全部 170 个测试通过（含连接健康、TCP 对端关闭、探针超时、心跳重连、<code>OnReconnectedAsync</code>、DPSEX 完整流程、串口默认值锁定、写入失败分类、MQTT 连接状态契约、日志注入等 22 个新增用例）。文档已同步：<code>docs/架构概述.md</code>、<code>docs/OSI层次归属.md</code>、模块 README 与 <code>docs/DeviceLink连接方式总览.html</code>。</p>
+    <div class="note">
+      待业务侧补充：为具体设备类重写 <code>VerifyConnectionAsync</code>（建议选一条只读、幂等、响应短的查询，如版本/序列号读取，仅判"收到合法应答"）；需要长期无人值守的设备在配置中开启 <code>EnableHealthMonitor = true</code> 并设置心跳周期/超时/失败阈值。
+    </div>
+  </section>
+
+  <footer>
+    DeviceLink 架构评估 · 基于文章 CSDN 158714270 整理 · 本文档为本地自包含 HTML，可离线查看与打印
+  </footer>
+</div>
+</body>
+</html>

@@ -1,4 +1,6 @@
 using DeviceLink.Device.DPSEX.Datas;
+using DeviceLink.DeviceBase;
+using DeviceLink.Pipeline;
 using System.IO.Ports;
 using Xunit;
 using Xunit.Abstractions;
@@ -11,11 +13,16 @@ namespace DeviceLink.Tests.DPSEX
     /// 
     /// 使用真实串口连接设备，验证所有方法功能。
     /// 
+    /// 默认参数：COM7 / 4800 / 8 数据位 / 2 停止位 / 无校验 / 地址 255。
+    /// 
     /// 使用方法：
     /// 1. 连接 DPSEX 设备到串口
-    /// 2. 设置环境变量：
-    ///    - DPSEX_SERIAL_PORT：串口号（默认 COM3）
-    ///    - DPSEX_BAUD_RATE：波特率（默认 9600）
+    /// 2. 可选设置环境变量覆盖默认参数：
+    ///    - DPSEX_SERIAL_PORT：串口号（默认 COM7）
+    ///    - DPSEX_BAUD_RATE：波特率（默认 4800）
+    ///    - DPSEX_DATA_BITS：数据位（默认 8）
+    ///    - DPSEX_STOP_BITS：停止位 1 / 1.5 / 2（默认 2）
+    ///    - DPSEX_PARITY：校验位 None/Odd/Even/Mark/Space（默认 None）
     ///    - DPSEX_ADDRESS：设备地址（默认 255）
     /// 3. 运行：dotnet test --filter "Category=DPSEX"
     /// </summary>
@@ -24,6 +31,9 @@ namespace DeviceLink.Tests.DPSEX
         private readonly ITestOutputHelper _output;
         private readonly string _portName;
         private readonly int _baudRate;
+        private readonly int _dataBits;
+        private readonly StopBits _stopBits;
+        private readonly Parity _parity;
         private readonly byte _address;
         private DPSEXDevice? _device;
         private bool _disposed;
@@ -31,10 +41,25 @@ namespace DeviceLink.Tests.DPSEX
         public DPSEXSerialTests(ITestOutputHelper output)
         {
             _output = output;
-            _portName = Environment.GetEnvironmentVariable("DPSEX_SERIAL_PORT") ?? "COM3";
+            _portName = Environment.GetEnvironmentVariable("DPSEX_SERIAL_PORT") ?? "COM7";
             _baudRate = int.TryParse(Environment.GetEnvironmentVariable("DPSEX_BAUD_RATE"), out var b) ? b : 4800;
+            _dataBits = int.TryParse(Environment.GetEnvironmentVariable("DPSEX_DATA_BITS"), out var d) ? d : 8;
+            _stopBits = ParseStopBits(Environment.GetEnvironmentVariable("DPSEX_STOP_BITS"));
+            _parity = Enum.TryParse<Parity>(Environment.GetEnvironmentVariable("DPSEX_PARITY"), true, out var p)
+                ? p : Parity.None;
             _address = byte.TryParse(Environment.GetEnvironmentVariable("DPSEX_ADDRESS"), out var a) ? a : (byte)255;
-            _output.WriteLine($"配置: {_portName}, {_baudRate}bps, 地址={_address}");
+            _output.WriteLine($"配置: {_portName}, {_baudRate}bps, {_dataBits} 数据位, 停止位={_stopBits}, 校验={_parity}, 地址={_address}");
+        }
+
+        private static StopBits ParseStopBits(string? value)
+        {
+            return value?.Trim() switch
+            {
+                "1" => StopBits.One,
+                "1.5" => StopBits.OnePointFive,
+                "2" => StopBits.Two,
+                _ => StopBits.Two   // 现场 DPSEX 默认 4800 8N2
+            };
         }
 
         #region 辅助方法
@@ -49,7 +74,11 @@ namespace DeviceLink.Tests.DPSEX
                     _output.WriteLine($"串口 {_portName} 不存在，可用: {string.Join(", ", ports)}");
                     return false;
                 }
-                using var p = new SerialPort(_portName, _baudRate);
+                using var p = new SerialPort(_portName, _baudRate, _parity, _dataBits, _stopBits)
+                {
+                    DtrEnable = true,
+                    RtsEnable = true
+                };
                 p.Open(); p.Close();
                 return true;
             }
@@ -64,7 +93,27 @@ namespace DeviceLink.Tests.DPSEX
         {
             try
             {
-                _device = new DPSEXDevice(_portName, _baudRate, 8, StopBits.Two, Parity.None, _address);
+                var settings = new SerialPortSettings(_portName, _baudRate, _dataBits, _stopBits, _parity)
+                {
+                    // 与旧串口构造保持一致的硬件行为（DeviceBase 旧构造默认 DTR/RTS 开启）
+                    DtrEnable = true,
+                    RtsEnable = true,
+                    ReceiveTimeoutMs = 1000,
+                    ReceiveIdleTimeoutMs = 100,
+                    RequestSchedulerOptions = new RequestSchedulerOptions
+                    {
+                        VerifyTimeoutMs = 2000,   // Open / 重连后的 Verifying 超时
+                        EnableHealthMonitor = true,   // 默认 false，必须开启
+                        HealthCheckIntervalMs = 5000,
+                        HealthCheckTimeoutMs = 2000,
+                        HealthCheckFailureThreshold = 2,
+                        HealthCheckIdleOnly = true,   // 空闲时才发心跳
+                        ReconnectDelayMs = 300,
+                        ReconnectBackoffMultiplier = 2.0,
+                        MaxReconnectDelayMs = 30000
+                    }
+                };
+                _device = new DPSEXDevice(settings);
                 await _device.OpenAsync();
                 _output.WriteLine("设备已打开");
                 return true;

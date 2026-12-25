@@ -41,6 +41,9 @@ namespace DeviceLink.DeviceBase
     public abstract class DeviceBase : IDisposable, IAsyncDisposable
     {
         private bool _disposed;
+        private readonly RequestScheduler? _scheduler;
+        private readonly IConnectionStateSource? _connectionSource;
+        private bool _hadConnected;
 
         /// <summary>通信管道（封装完整的 OSI 链路）</summary>
         protected CommunicationPipeline Pipeline { get; }
@@ -87,6 +90,19 @@ namespace DeviceLink.DeviceBase
             Codec = codec ?? throw new ArgumentNullException(nameof(codec));
             Name = GetType().Name;
             ConstructDefaultInfo();
+
+            // 调度器路径：把设备层的功能校验探针挂到调度器上，
+            // 供 OpenAsync 的 Verifying 校验与健康监测（心跳）复用；
+            // 探针委托在真正调用时才执行虚方法，因此构造期使用委托是安全的。
+            _scheduler = Pipeline.RequestChannel as RequestScheduler;
+            if (_scheduler != null)
+                _scheduler.ProbeAsync = ct => VerifyConnectionAsync(ct);
+
+            // 连接状态契约：由请求通道自行实现（RequestScheduler / MqttSession 等），
+            // 设备基类只面向 IConnectionStateSource 订阅，不再依赖具体通道类型。
+            _connectionSource = Pipeline.RequestChannel as IConnectionStateSource;
+            if (_connectionSource != null)
+                _connectionSource.ConnectionStateChanged += OnConnectionStateChanged;
         }
 
         /// <summary>
@@ -264,8 +280,9 @@ namespace DeviceLink.DeviceBase
         // ───────────────────────── 装配辅助 ─────────────────────────
 
         /// <summary>
-        /// 旧串口构造统一转成 <see cref="SerialPortSettings"/>：保持历史行为
-        /// （DTR/RTS 启用、链路超时用 DataLinkOptions 默认值），并让装配只走配置类这一条路径。
+        /// 旧串口构造统一转成 <see cref="SerialPortSettings"/> 的旧版预设：
+        /// 保持历史行为（DTR/RTS 启用、链路超时默认 5000/50），并让装配只走配置类这一条路径。
+        /// 预设定义集中在 <see cref="SerialPortSettings.CreateLegacy"/>，此处不再重复赋值。
         /// </summary>
         private static SerialPortSettings CreateSerialSettings(
             string portName,
@@ -277,15 +294,9 @@ namespace DeviceLink.DeviceBase
             byte[]? delimiter,
             DataLinkOptions? dataLinkOptions)
         {
-            return new SerialPortSettings(portName, baudRate, dataBits, stopBits, parity)
-            {
-                DtrEnable = true,
-                RtsEnable = true,
-                FrameStrategy = frameStrategy,
-                // 未显式给分隔符时为空数组：交给协议推导或直接报错，不退回 {0} 分隔符
-                Delimiter = delimiter ?? Array.Empty<byte>(),
-                DataLinkOptions = dataLinkOptions ?? new DataLinkOptions()
-            };
+            return SerialPortSettings.CreateLegacy(
+                portName, baudRate, dataBits, stopBits, parity,
+                frameStrategy, delimiter, dataLinkOptions);
         }
 
         /// <summary>
@@ -317,10 +328,123 @@ namespace DeviceLink.DeviceBase
         /// <summary>设备是否已连接</summary>
         public bool IsOpen => RequestChannel.IsOpen;
 
+        /// <summary>
+        /// 通信日志记录器（默认适配既有 HTML 文件日志）。
+        /// 可在构造后替换为自定义 <see cref="ICommunicationLogger"/> 实现，实现日志注入化。
+        /// </summary>
+        public ICommunicationLogger CommunicationLogger { get; set; } = HtmlFileCommunicationLogger.Instance;
+
+        /// <summary>
+        /// 当前连接状态（由请求通道的 <see cref="IConnectionStateSource"/> 提供，如 <see cref="RequestScheduler"/> 或 MQTT 会话；
+        /// 通道未实现时返回 <see cref="ConnectionState.Disconnected"/>）。
+        /// </summary>
+        public ConnectionState ConnectionState
+            => _connectionSource?.State ?? ConnectionState.Disconnected;
+
+        /// <summary>连接状态迁移事件（来自底层 <see cref="RequestScheduler"/>）。</summary>
+        public event EventHandler<ConnectionStateChangedEventArgs>? ConnectionStateChanged;
+
+        /// <summary>
+        /// 设备功能校验探针。默认返回 true（不校验，保持旧行为）。
+        ///
+        /// 设备类可重写为发送一条只读、幂等、无副作用的协议指令（例如读版本/序列号），
+        /// 并在规定超时内收到合法响应即返回 true。建议使用 <see cref="SendProbeAsync"/>
+        /// 以保证单次尝试、不叠加 <see cref="RetryOptions"/> 的重试放大。
+        ///
+        /// 该方法会被调度器在 OpenAsync、自动重连与心跳中调用，调用时不持有调度器锁，
+        /// 因此可以正常通过 <see cref="SendAsync"/> 等发送方法访问设备。
+        /// </summary>
+        /// <param name="ct">取消令牌</param>
+        /// <returns>true 表示设备功能可用</returns>
+        protected virtual Task<bool> VerifyConnectionAsync(CancellationToken ct)
+            => Task.FromResult(true);
+
+        /// <summary>
+        /// 重连后的上下文恢复钩子。仅当连接曾成功建立过、之后又因断链/健康检查失败自动重连成功时调用一次。
+        ///
+        /// 用于重新下发掉电或重连后丢失的设备配置（如 PS02 的 OWI 模式、只在 RAM 中的设置等）。
+        /// 调用时连接已处于 Connected 状态，可正常通过发送方法访问设备；异常会被记录，不会影响连接状态。
+        /// </summary>
+        /// <param name="ct">取消令牌</param>
+        /// <returns>恢复操作任务</returns>
+        protected virtual Task OnReconnectedAsync(CancellationToken ct)
+            => Task.CompletedTask;
+
+        /// <summary>
+        /// 发送功能校验探针：单次尝试（不经过 <see cref="SendForResultAsync{T}"/> 的重试循环）+
+        /// 独立超时。探针超时/通信异常/设备错误响应返回 false；调用方取消原样抛出。
+        /// </summary>
+        /// <param name="command">探针命令（只读、幂等、无副作用）</param>
+        /// <param name="isValid">可选的响应校验（null 表示收到合法且非错误响应即通过）</param>
+        /// <param name="timeoutMs">探针超时（毫秒），小于等于 0 表示不单独设置超时</param>
+        /// <param name="ct">取消令牌</param>
+        /// <returns>true 表示探针通过</returns>
+        protected async Task<bool> SendProbeAsync(
+            Command command,
+            Func<byte[], bool>? isValid,
+            int timeoutMs,
+            CancellationToken ct)
+        {
+            if (command == null) throw new ArgumentNullException(nameof(command));
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            if (timeoutMs > 0)
+                timeoutCts.CancelAfter(timeoutMs);
+
+            try
+            {
+                var response = await SendAsync(command, timeoutCts.Token).ConfigureAwait(false);
+                return isValid?.Invoke(response) ?? true;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // 调用方取消：不吞掉
+                throw;
+            }
+            catch (OperationCanceledException)
+            {
+                // 探针超时
+                return false;
+            }
+            catch (DeviceException)
+            {
+                // 设备协议错误响应 / 响应校验或解码失败：设备不处于可服务状态
+                return false;
+            }
+            catch (RequestException)
+            {
+                // 断链 / 超时 / 坏帧
+                return false;
+            }
+        }
+
         /// <summary>打开设备连接</summary>
         public virtual async Task OpenAsync(CancellationToken ct = default)
         {
             await RequestChannel.OpenAsync(ct).ConfigureAwait(false);
+
+            // 使用调度器时，功能校验由其 OpenAsync 内的 Verifying 状态完成；
+            // 其他请求通道（如 MQTT 会话）在此处补做一次功能校验。
+            if (_scheduler == null)
+            {
+                bool verified;
+                try
+                {
+                    verified = await VerifyConnectionAsync(ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    await RequestChannel.CloseAsync().ConfigureAwait(false);
+                    throw;
+                }
+
+                if (!verified)
+                {
+                    await RequestChannel.CloseAsync().ConfigureAwait(false);
+                    throw new RequestConnectionException("连接已建立但设备功能校验失败");
+                }
+            }
+
             CommunicationLogger.LogInfo(Name, "设备已打开");
         }
 
@@ -328,7 +452,51 @@ namespace DeviceLink.DeviceBase
         public virtual async Task CloseAsync()
         {
             await RequestChannel.CloseAsync().ConfigureAwait(false);
+            _hadConnected = false;
             CommunicationLogger.LogInfo(Name, "设备已关闭");
+        }
+
+        /// <summary>转发请求通道的连接状态事件，并在重连成功时触发 <see cref="OnReconnectedAsync"/>。</summary>
+        private void OnConnectionStateChanged(object? sender, ConnectionStateChangedEventArgs e)
+        {
+            var handlers = ConnectionStateChanged;
+            if (handlers != null)
+            {
+                foreach (Delegate d in handlers.GetInvocationList())
+                {
+                    try
+                    {
+                        ((EventHandler<ConnectionStateChangedEventArgs>)d)(this, e);
+                    }
+                    catch (Exception ex)
+                    {
+                        CommunicationLogger.LogError(Name, "ConnectionStateChanged 处理器异常（已忽略）", ex);
+                    }
+                }
+            }
+
+            if (e.Current != ConnectionState.Connected) return;
+
+            if (_hadConnected)
+            {
+                // 使用 Task.Run 脱离调度器事件调用栈，避免与调度器内部锁产生同步耦合
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await OnReconnectedAsync(CancellationToken.None).ConfigureAwait(false);
+                        CommunicationLogger.LogInfo(Name, "重连后上下文恢复完成");
+                    }
+                    catch (Exception ex)
+                    {
+                        CommunicationLogger.LogError(Name, "重连后上下文恢复失败", ex);
+                    }
+                });
+            }
+            else
+            {
+                _hadConnected = true;
+            }
         }
 
         /// <summary>发送前扩展钩子（用于设备级诊断/旁路日志，不改变收发流程）。</summary>
@@ -641,6 +809,8 @@ namespace DeviceLink.DeviceBase
         {
             if (_disposed) return;
             _disposed = true;
+            if (_connectionSource != null)
+                _connectionSource.ConnectionStateChanged -= OnConnectionStateChanged;
             Pipeline.Dispose();
         }
 
@@ -649,6 +819,8 @@ namespace DeviceLink.DeviceBase
         {
             if (_disposed) return;
             _disposed = true;
+            if (_connectionSource != null)
+                _connectionSource.ConnectionStateChanged -= OnConnectionStateChanged;
             await Pipeline.DisposeAsync().ConfigureAwait(false);
         }
     }

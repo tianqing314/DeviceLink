@@ -11,8 +11,8 @@
 ## 主要职责
 
 1. **帧管理** - 数据帧的组装、解析和边界检测
-2. **帧策略** - 支持多种帧格式（分隔符帧、定长帧、Modbus RTU 帧、ZQWL 帧、CPPI V3 帧等）
-3. **传输控制** - 超时重试、接收循环、自动连接
+2. **帧策略** - 支持多种帧格式（分隔符帧、Modbus RTU 帧、ZQWL 帧、CPPI V3 帧等）
+3. **传输控制** - 接收循环、自动连接、超时控制（**不含重试**，重试与重连由上层 `RequestScheduler` / `DeviceBase` 负责）
 4. **错误检测** - 帧完整性检查和错误处理
 5. **线程安全** - 保证串行化访问，避免并发问题
 
@@ -32,7 +32,7 @@ public interface IDataLink : IDisposable
     bool IsOpen { get; }                    // 是否已连接
     Task OpenAsync(CancellationToken ct = default);  // 打开数据链路
     Task CloseAsync();                      // 关闭数据链路
-    Task<byte[]> SendAndReceiveFrameAsync(byte[] frameData, CancellationToken ct = default);  // 发送帧并接收响应（内建超时、接收循环、帧边界检测、重试逻辑）
+    Task<byte[]> SendAndReceiveFrameAsync(byte[] frameData, CancellationToken ct = default);  // 发送帧并接收响应（内建超时、接收循环、帧边界检测；不含重试）
     Task SendFrameAsync(byte[] frameData, CancellationToken ct = default);  // 单向发送帧
     Task<byte[]> ReceiveFrameAsync(CancellationToken ct = default);  // 仅接收一帧数据
 }
@@ -60,7 +60,11 @@ public interface IFrameStrategy
 - **构造方式**:
   - `DirectDataLink(IPhysicalTransport transport, IFrameStrategy frameStrategy, DataLinkOptions? options = null, ILogger<DirectDataLink>? logger = null)`
   - `DirectDataLink(IPhysicalTransport transport, IFrameStrategy frameStrategy, string name, DataLinkOptions? options = null, ILogger<DirectDataLink>? logger = null)` - 可指定数据链路名称
-- **特点**: 内建接收循环（轮询→读取→累积→帧解析）、超时重试、自动连接、线程安全（`SemaphoreSlim`）
+- **特点**: 内建接收循环（轮询→读取→累积→帧解析）、超时控制（不含重试）、自动连接、线程安全（`SemaphoreSlim`）
+- **写入失败分类契约（重要）**：
+  - 写入前 `IsOpen=false`（连接未建立/写前已知断开）→ 抛 `RequestNotSentException`，表示"确定未送达"，上层可安全重连重发；
+  - 写入调用过程中失败（含传输层随后把 `IsOpen` 置为 false）→ 原样上抛，按"结果未知"处理，**绝不包装为未送达**，避免非幂等写命令被重发（例如 TCP 可能已部分写出）；
+  - 连接阶段失败由 `EnsureConnectedAsync` 包装为 `RequestNotSentException`。
 - **使用场景**: 串口、TCP、USB 等直连通信
 - **依赖**: `IPhysicalTransport` 和 `IFrameStrategy`
 
@@ -74,6 +78,7 @@ public interface IFrameStrategy
   - `DelimiterFrameStrategy(byte[] delimiter, int minDelimiterCount = 1)` - 字节数组分隔符
   - `DelimiterFrameStrategy(string delimiter, int minDelimiterCount = 1)` - 字符串分隔符（UTF-8 编码）
 - **配置**: 可指定分隔符（如 `\0`、`\n`、自定义字节序列）及最少需匹配的分隔符次数（广播等场景可能需要匹配多个分隔符才分帧）
+- **行为（单终止符去重）**: 组帧时若载荷已以分隔符结尾则直接发送、不再追加（单终止符）；载荷未带终止符时自动补一次分隔符。不再提供终止符追加策略参数（原 `FrameTerminationPolicy` 已删除）
 - **特点**: 简单通用，适合文本协议
 - **使用场景**: ConST 协议、SCPI 协议、AT 指令等
 
@@ -100,29 +105,6 @@ var strategy = new DelimiterFrameStrategy(new byte[] { 0x0D, 0x0A });
 | SCPI 协议 | `\n` (0x0A) | `new DelimiterFrameStrategy("\n")` |
 | AT 指令 | `\r\n` | `new DelimiterFrameStrategy("\r\n")` |
 | 自定义文本协议 | 自定义 | 根据协议规范定义 |
-
-#### `FixedLengthFrameStrategy`
-
-固定长度帧策略，帧长度固定：
-
-- **配置**: 指定固定帧长度
-- **特点**: 解析简单，效率高（无需扫描）
-- **使用场景**: 固定长度二进制协议
-
-**使用示例**:
-
-```csharp
-// 固定 10 字节长度的协议
-var strategy = new FixedLengthFrameStrategy(10);
-
-// 固定 8 字节长度的协议
-var strategy = new FixedLengthFrameStrategy(8);
-```
-
-**适用场景详解**:
-- 固定长度的二进制传感器数据
-- 固定长度的状态查询响应
-- 简单的定长命令/响应协议
 
 #### `ModbusRtuFrameStrategy`
 
@@ -368,7 +350,6 @@ public class CustomFrameStrategy : IFrameStrategy
 │    └── 以 \r\n 结尾 ──→ "\r\n"                              │
 ├─────────────────────────────────────────────────────────────┤
 │  二进制协议                                                 │
-│    ├── 固定长度 ──→ FixedLengthFrameStrategy               │
 │    ├── Modbus RTU ──→ ModbusRtuFrameStrategy               │
 │    ├── ZQWL 继电器 ──→ ZqwlFrameStrategy                   │
 │    └── CPPI V3（多板卡）──→ CpplV3FrameStrategy            │
@@ -385,7 +366,6 @@ public class CustomFrameStrategy : IFrameStrategy
 | Modbus RTU | CRC16 校验 | `ModbusRtuFrameStrategy()` | 温控器、仪表 |
 | ZQWL 继电器 | 固定 15 字节 | `ZqwlFrameStrategy()` | 网络继电器 |
 | CPPI V3 | 0x55 帧头 + CRC8/CRC16 | `CpplV3FrameStrategy()` | 多板卡背板通信 |
-| 自定义定长 | 固定字节数 | `FixedLengthFrameStrategy(n)` | 传感器 |
 
 ### 通过 DeviceBase 自动选择
 
@@ -509,7 +489,6 @@ public class MyFrameStrategy : IFrameStrategy
 ### Q4: 帧策略的性能考虑？
 
 **A**:
-- `FixedLengthFrameStrategy` 性能最好，无需扫描
 - `DelimiterFrameStrategy` 需要扫描分隔符，性能中等
 - `ModbusRtuFrameStrategy` 需要 CRC 计算，性能较低但功能完整
 

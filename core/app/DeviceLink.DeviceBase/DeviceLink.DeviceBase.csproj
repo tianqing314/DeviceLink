@@ -17,6 +17,8 @@
   <ItemGroup>
     <ProjectReference Include="../../stack/DeviceLink.Protocol/DeviceLink.Protocol.csproj" />
     <ProjectReference Include="../../pipeline/DeviceLink.Pipeline/DeviceLink.Pipeline.csproj" />
+    <!-- 默认通信日志适配器沿用 Transport 中的静态 HTML 日志实现（兼容既有落盘行为） -->
+    <ProjectReference Include="../../stack/DeviceLink.Transport/DeviceLink.Transport.csproj" />
   </ItemGroup>
 
 </Project>

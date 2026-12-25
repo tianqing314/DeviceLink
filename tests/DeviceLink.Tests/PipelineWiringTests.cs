@@ -4,7 +4,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using DeviceLink.DataLink;
 using DeviceLink.Pipeline;
-using DeviceLink.Pipeline.Layering;
 using DeviceLink.Protocol;
 using DeviceLink.Session;
 using DeviceLink.Transport;
@@ -15,22 +14,12 @@ namespace DeviceLink.Tests
     /// <summary>
     /// 锁定"构建器把设计和实现接上线"这件事 —— 这些点过去全部是断的：
     /// · 帧策略靠设备基类 switch，漏映射就静默退化成分隔符帧；
-    /// · OSI 校验只存在于无人调用的 OsiStackBuilder 里；
     /// · UseLoggerFactory 是个空开关；
     /// · 半帧会被当成成功响应返回。
     /// </summary>
     public class PipelineWiringTests
     {
         // ─────────────────── 帧策略推导 ───────────────────
-
-        [Fact]
-        public void ModbusTcpCodec_ResolvesToLengthPrefixedFraming()
-        {
-            var strategy = ProtocolRegistry.TryCreateFrameStrategy(
-                new ModbusTcpCodec(unitId: 1), transport: null);
-
-            Assert.IsType<LengthPrefixedFrameStrategy>(strategy);
-        }
 
         [Fact]
         public void ModbusRtuCodec_ResolvesToCrcFraming()
@@ -73,28 +62,7 @@ namespace DeviceLink.Tests
             Assert.Contains("未登记帧策略", ex.Message);
         }
 
-        // ─────────────────── OSI 校验接入真实路径 ───────────────────
-
-        [Fact]
-        public void Build_ProducesOsiReport_ForKnownProtocol()
-        {
-            using var pipeline = new CommunicationPipelineBuilder()
-                .UseTransport(new LoopbackTransport())
-                .UseProtocol(new ModbusRtuCodec(1))
-                .Build();
-
-            Assert.NotNull(pipeline.OsiReport);
-            Assert.Equal("Modbus RTU over RS-485", pipeline.OsiReport!.Profile.Name);
-            Assert.True(pipeline.OsiReport.IsValid);
-
-            // Modbus RTU 是三层协议：L1 物理 + L2 数据链路 + L7 应用；
-            // 框架自动挂载的 RequestScheduler 不计入协议堆栈
-            Assert.Equal("L1,L2,L7", pipeline.OsiReport.Provided.ToString());
-            Assert.DoesNotContain(pipeline.OsiReport.Components,
-                c => c.Instance is RequestScheduler);
-            Assert.DoesNotContain(pipeline.OsiReport.Violations,
-                v => v.Kind == OsiViolationKind.OutOfProfile);
-        }
+        // ─────────────────── 调度参数接线 ───────────────────
 
         [Fact]
         public void RequestSchedulerOptions_AreAppliedToPipelineAndScheduler()
@@ -111,7 +79,6 @@ namespace DeviceLink.Tests
                 .UseRequestSchedulerOptions(options)
                 .Build();
 
-            Assert.Same(options, pipeline.RequestSchedulerOptions);
             var scheduler = Assert.IsType<RequestScheduler>(pipeline.RequestChannel);
             Assert.Same(options, scheduler.Options);
         }
@@ -132,36 +99,6 @@ namespace DeviceLink.Tests
 
             var ex = Assert.Throws<InvalidOperationException>(() => builder.Build());
             Assert.Contains("RequestSchedulerOptions", ex.Message);
-        }
-
-        [Fact]
-        public void ModbusTcp_KeepsSessionLayerAsGap()
-        {
-            using var pipeline = new CommunicationPipelineBuilder()
-                .UseTransport(new TcpTransport("127.0.0.1", 502))
-                .UseProtocol(new ModbusTcpCodec())
-                .Build();
-
-            var report = pipeline.OsiReport;
-            Assert.NotNull(report);
-            Assert.Equal("Modbus TCP", report!.Profile.Name);
-
-            // 结论必须保持：Modbus TCP 没有会话层
-            Assert.True(report.Profile.Gaps.Contains(OsiLayer.Session));
-            Assert.False(report.Profile.Implemented.Contains(OsiLayer.Session));
-        }
-
-        [Fact]
-        public void StrictOsi_ThrowsWhenProfileCannotBeSatisfied()
-        {
-            // 没有传输层也没有会话层 → 缺 L1，严格模式下必须炸
-            var ex = Assert.ThrowsAny<Exception>(() =>
-                new CommunicationPipelineBuilder()
-                    .UseProtocol(new ModbusRtuCodec(1))
-                    .StrictOsi()
-                    .Build());
-
-            Assert.True(ex is InvalidOperationException || ex is OsiStackViolationException);
         }
 
         // ─────────────────── 半帧不再被当成功响应 ───────────────────

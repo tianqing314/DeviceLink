@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DeviceLink 类库与类职责总览（含精简说明）</title>
+<style>
+  :root{
+    --bg:#f6f8fb; --card:#ffffff; --ink:#1b2430; --muted:#5b6878;
+    --line:#e2e8f0; --blue:#2563eb; --blue-soft:#eff6ff;
+    --green:#0f9d58; --green-soft:#ecfdf3;
+    --amber:#b45309; --amber-soft:#fffbeb;
+    --red:#c0392b; --red-soft:#fef2f2;
+    --violet:#6d28d9; --violet-soft:#f5f3ff;
+    --mono:"Cascadia Code","Consolas","SFMono-Regular",Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0; background:var(--bg); color:var(--ink); font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif; line-height:1.7; -webkit-font-smoothing:antialiased;}
+  .wrap{max-width:1200px; margin:0 auto; padding:32px 24px 64px}
+  header.hero{background:linear-gradient(135deg,#1e3a8a 0%,#2563eb 55%,#3b82f6 100%); color:#fff; border-radius:18px; padding:34px 36px; margin-bottom:28px; box-shadow:0 12px 30px rgba(37,99,235,.18);}
+  .hero .eyebrow{font-size:12px; letter-spacing:.14em; text-transform:uppercase; opacity:.82; margin-bottom:10px}
+  .hero h1{margin:0 0 12px; font-size:28px; line-height:1.35; font-weight:700}
+  .hero p{margin:0; opacity:.92; max-width:960px}
+  .hero .meta{display:flex; flex-wrap:wrap; gap:10px 22px; margin-top:18px; font-size:13px; opacity:.9}
+  .hero .meta strong{color:#fff; font-weight:600}
+  nav.toc{background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px 22px; margin-bottom:26px;}
+  nav.toc h2{margin:0 0 10px; font-size:14px; color:var(--muted); letter-spacing:.08em; text-transform:uppercase}
+  nav.toc ul{margin:0; padding:0; list-style:none; display:flex; flex-wrap:wrap; gap:8px 10px}
+  nav.toc a{display:inline-block; padding:6px 12px; border-radius:999px; font-size:13px; background:#f1f5f9; color:#334155; text-decoration:none; border:1px solid transparent;}
+  nav.toc a:hover{background:var(--blue-soft); border-color:#bfdbfe; color:var(--blue)}
+  section{background:var(--card); border:1px solid var(--line); border-radius:16px; padding:26px 30px; margin-bottom:22px; box-shadow:0 2px 8px rgba(15,23,42,.04);}
+  section > h2{margin:0 0 16px; font-size:20px; display:flex; align-items:center; gap:12px;}
+  section > h2 .num{display:inline-flex; align-items:center; justify-content:center; width:30px; height:30px; border-radius:9px; background:var(--blue-soft); color:var(--blue); font-size:14px; font-weight:700; flex:none;}
+  h3{font-size:15px; margin:22px 0 10px; color:#0f172a}
+  p{margin:10px 0}
+  code{font-family:var(--mono); font-size:.88em; background:#f1f5f9; color:#0f172a; padding:1px 6px; border-radius:5px; border:1px solid #e2e8f0}
+  table{width:100%; border-collapse:collapse; margin:14px 0; font-size:13px}
+  th,td{border:1px solid var(--line); padding:8px 10px; text-align:left; vertical-align:top}
+  th{background:#f8fafc; font-weight:600; color:#0f172a; white-space:nowrap}
+  tbody tr:nth-child(even){background:#fbfdff}
+  .tag{display:inline-block; font-size:11.5px; font-weight:700; padding:2px 9px; border-radius:999px; border:1px solid transparent; white-space:nowrap;}
+  .tag.keep{background:#ecfdf3; color:#047857; border-color:#a7f3d0}
+  .tag.merged{background:#eff6ff; color:#1d4ed8; border-color:#bfdbfe}
+  .tag.del{background:#fef2f2; color:#b91c1c; border-color:#fecaca}
+  .tag.core{background:#f5f3ff; color:#6d28d9; border-color:#ddd6fe}
+  .tag.opt{background:#f1f5f9; color:#475569; border-color:#cbd5e1}
+  .cards{display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:14px; margin:6px 0 4px}
+  .card{border:1px solid var(--line); border-radius:12px; padding:14px 16px; background:#fff}
+  .card .k{font-size:12px; color:var(--muted); letter-spacing:.06em; text-transform:uppercase; margin-bottom:4px}
+  .card .v{font-size:14.5px; font-weight:600}
+  .card .d{font-size:12.5px; color:var(--muted); margin-top:4px}
+  .card.blue{border-color:#cfe0fb; background:var(--blue-soft)}
+  .card.green{border-color:#bbe5cf; background:var(--green-soft)}
+  .card.violet{border-color:#ddd6fe; background:var(--violet-soft)}
+  .card.amber{border-color:#f6dfa8; background:var(--amber-soft)}
+  pre.code{background:#0f172a; color:#e2e8f0; border-radius:12px; padding:16px 18px; overflow:auto; font-family:var(--mono); font-size:12.5px; line-height:1.65; margin:12px 0}
+  pre.code .c{color:#94a3b8}
+  pre.code .kw{color:#93c5fd}
+  .note{border:1px dashed #cbd5e1; background:#f8fafc; border-radius:10px; padding:12px 16px; font-size:13px; color:var(--muted); margin:14px 0}
+  .flow{margin:14px 0; border:1px solid var(--line); border-radius:12px; overflow:hidden}
+  .flow .row{display:grid; grid-template-columns:190px 1fr; border-bottom:1px solid var(--line); font-size:13px}
+  .flow .row:last-child{border-bottom:none}
+  .flow .row .who{background:#f8fafc; padding:9px 12px; font-weight:600; color:#334155; border-right:1px solid var(--line)}
+  .flow .row .what{padding:9px 12px; background:#fff}
+  .seq{margin:14px 0; border:1px solid var(--line); border-radius:12px; overflow:hidden}
+  .seq .row{display:grid; grid-template-columns:170px 1fr; border-bottom:1px solid var(--line); font-size:13.5px}
+  .seq .row:last-child{border-bottom:none}
+  .seq .row .who{background:#f8fafc; padding:10px 14px; font-weight:600; color:#334155; border-right:1px solid var(--line)}
+  .seq .row .what{padding:10px 14px; background:#fff}
+  ul.clean{margin:8px 0; padding-left:20px}
+  ul.clean li{margin:6px 0}
+  footer{color:var(--muted); font-size:12.5px; text-align:center; padding-top:18px}
+  @media (max-width:760px){
+    .wrap{padding:18px 12px 40px}
+    header.hero{padding:24px 20px} .hero h1{font-size:22px}
+    section{padding:20px 14px}
+    .seq .row,.flow .row{grid-template-columns:1fr}
+    .seq .row .who,.flow .row .who{border-right:none; border-bottom:1px solid var(--line)}
+    table{font-size:12px}
+  }
+  @media print{
+    body{background:#fff} .wrap{max-width:none; padding:0}
+    section, nav.toc, .card{box-shadow:none; break-inside:avoid}
+    header.hero{background:#1e3a8a !important; -webkit-print-color-adjust:exact; print-color-adjust:exact}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="eyebrow">DeviceLink · 架构说明书</div>
+    <h1>DeviceLink 类库与类职责总览<br>（含本次类精简与必要性评估）</h1>
+    <p>逐个说明 6 个核心类库、8 个设备类库的职责与类清单；2026-12-25 完成 Core 链路清理——删除 Layering/OSI 校验组件族、UDP/Zigbee 传输、FixedLength/LengthPrefixed 帧策略、ModbusTcpCodec 与零引用类型——并给出删除/合并清单。</p>
+    <div class="meta">
+      <span><strong>更新时间：</strong>2026-12-25</span>
+      <span><strong>清理结果：</strong>删除 Layering 全族（10 类型）、UDP/Zigbee 传输簇、FixedLength/LengthPrefixed/FrameTerminationPolicy、ModbusTcpCodec、Response</span>
+      <span><strong>验证：</strong>全解决方案构建 0 警告 0 错误；DeviceLink.Tests 131/131 通过</span>
+    </div>
+  </header>
+
+  <nav class="toc" aria-label="目录">
+    <h2>目录</h2>
+    <ul>
+      <li><a href="#s1">1 架构总览与类库职责</a></li>
+      <li><a href="#s2">2 运行时数据链路与类参与点</a></li>
+      <li><a href="#s3">3 DeviceLink.Pipeline 逐类职责</a></li>
+      <li><a href="#s4">4 已删子系统与类型处置记录</a></li>
+      <li><a href="#s5">5 本次删除 / 合并清单</a></li>
+      <li><a href="#s6">6 其他核心类库逐类定位</a></li>
+      <li><a href="#s7">7 设备类库与测试项目</a></li>
+      <li><a href="#s8">8 判断“类是否有必要”的标准与结论</a></li>
+    </ul>
+  </nav>
+
+  <!-- ───────────── 1 ───────────── -->
+  <section id="s1">
+    <h2><span class="num">1</span>架构总览与类库职责</h2>
+    <p>连线方向是单向的（按 csproj 实际引用核对），每一层只依赖它下面的层或纯粹的契约层：</p>
+    <table>
+      <thead><tr><th>类库（项目）</th><th>层次</th><th>核心职责</th><th>直接依赖</th><th>关键入口类型</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>DeviceLink.Transport</code></td><td>L1 物理层</td>
+          <td>字节读写、连接建立与真实断链状态、电气参数（波特率/DTR/RTS）；不识别帧、不做重试</td>
+          <td>无内部依赖</td>
+          <td><code>IPhysicalTransport</code>、各 *Transport</td>
+        </tr>
+        <tr>
+          <td><code>DeviceLink.DataLink</code></td><td>L2 数据链路层</td>
+          <td>帧定界/校验/CRC、收发循环、超时控制；不重试；写入失败只区分“写前已知未发送”与“写中结果未知”</td>
+          <td><code>Transport</code></td>
+          <td><code>IDataLink</code>、<code>IFrameStrategy</code>、<code>DirectDataLink</code></td>
+        </tr>
+        <tr>
+          <td><code>DeviceLink.Protocol</code></td><td>L7 应用协议层</td>
+          <td>命令编码、响应解码、设备错误判定、可选响应校验；不碰帧边界与传输</td>
+          <td>无内部依赖</td>
+          <td><code>IProtocolCodec</code>、各 *Codec</td>
+        </tr>
+        <tr>
+          <td><code>DeviceLink.Session</code></td><td>请求通道契约 + 协议会话</td>
+          <td><code>IRequestChannel</code>、连接状态契约、请求异常；MQTT 协议自身会话实现</td>
+          <td>无内部依赖</td>
+          <td><code>IRequestChannel</code>、<code>IConnectionStateSource</code>、<code>MqttSession</code></td>
+        </tr>
+        <tr>
+          <td><code>DeviceLink.Pipeline</code></td><td>框架基础设施（不占协议层）</td>
+          <td>管道装配、请求串行化/连接生命周期/安全重连/心跳、协议注册表</td>
+          <td><code>Transport</code>、<code>DataLink</code>、<code>Protocol</code>、<code>Session</code></td>
+          <td><code>CommunicationPipelineBuilder</code>、<code>RequestScheduler</code>、<code>ProtocolRegistry</code></td>
+        </tr>
+        <tr>
+          <td><code>DeviceLink.DeviceBase</code></td><td>应用层设备基类</td>
+          <td>设备命令发送/响应解析/幂等读重试/功能校验探针/连接状态转发/日志注入/通信配置</td>
+          <td><code>Pipeline</code>、<code>Protocol</code>、<code>Transport</code>（默认日志适配）</td>
+          <td><code>DeviceBase</code>、<code>DeviceCommSettings</code></td>
+        </tr>
+        <tr>
+          <td><code>devices/*</code>（8 个）</td><td>设备驱动</td>
+          <td>各仪器/板卡的指令集业务封装（DPSEX、ConST171A/685/860/326EX、PS02、UMC1200、ZQWL）</td>
+          <td>按需引用 <code>DeviceBase</code> / <code>Protocol</code> / <code>Session</code></td>
+          <td>设备类 + 业务 DTO</td>
+        </tr>
+        <tr>
+          <td><code>tests/*</code></td><td>验证</td>
+          <td>单元测试（核心框架/连接健康/协议编解码）与真机串口测试（DPSEX/PS02 等）</td>
+          <td>所有下层项目</td>
+          <td><code>DeviceLink.Tests</code> 等</td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="cards">
+      <div class="card green"><div class="k">L1 Transport</div><div class="v">只管“字节通道 + 真断链”</div><div class="d">断链即 <code>IsOpen=false</code> + <code>ConnectionException</code>，不判断帧也不重连。</div></div>
+      <div class="card blue"><div class="k">L2 DataLink</div><div class="v">只管“哪一段是一帧”</div><div class="d"><code>IFrameStrategy</code> 定界/校验；不重试、不做请求-响应配对。</div></div>
+      <div class="card violet"><div class="k">L7 Protocol</div><div class="v">只管“命令语义”</div><div class="d">编解码、错误码、响应校验；System 协议没有会话层。</div></div>
+      <div class="card amber"><div class="k">Pipeline</div><div class="v">只管“装配 + 调度 + 校验”</div><div class="d">唯一运行主链路：Builder → Scheduler → DataLink → Transport。</div></div>
+    </div>
+  </section>
+
+  <!-- ───────────── 2 ───────────── -->
+  <section id="s2">
+    <h2><span class="num">2</span>运行时数据链路与类参与点</h2>
+    <div class="seq">
+      <div class="row"><div class="who">业务层</div><div class="what"><code>DPSEX</code> 等方法 → <code>DeviceBase.SendAsync / SendForResultAsync</code>（<code>Command</code> → 编码 → 发送 → 校验 → 解码 → 重试）</div></div>
+      <div class="row"><div class="who">请求调度</div><div class="what"><code>RequestScheduler</code>：<code>_gate</code> 串行化 → <code>SendAndReceiveAsync</code>（懒重连、状态机、探针、安全重发）→ <code>DirectDataLink.SendAndReceiveFrameAsync</code></div></div>
+      <div class="row"><div class="who">数据链路</div><div class="what"><code>DirectDataLink</code> → <code>IFrameStrategy.BuildFrame/TryParseFrame</code>（定界、CRC、地址过滤）→ <code>IPhysicalTransport</code></div></div>
+      <div class="row"><div class="who">物理传输</div><div class="what"><code>SerialPortTransport / TcpTransport / BluetoothTransport / LoopbackTransport</code>：字节读写、<code>IsOpen</code> 真实状态、断链抛 <code>ConnectionException</code></div></div>
+      <div class="row"><div class="who">构建期（一次）</div><div class="what"><code>CommunicationPipelineBuilder.Build()</code> → <code>ProtocolRegistry</code>（按协议类型推导帧策略，推导不出直接抛异常）→ 组装 <code>DirectDataLink</code> + <code>RequestScheduler</code>（显式请求通道如 <code>MqttSession</code> 时跳过调度器）</div></div>
+    </div>
+    <div class="note">
+      OSI 层次校验已随 2026-12-25 的 Core 链路清理移除：原 Layering 组件族（<code>OsiLayer / OsiLayerSet / OsiStackProfile / OsiProfiles / OsiLayerRegistry / OsiComponentDescriptor / OsiComponentRegistrations / OsiAssembler / OsiViolation / OsiStackReport / OsiStackViolationException</code>）已全部删除，OSI 七层模型保留为设计方法论，层次约定只在 <code>docs/OSI层次归属.md</code> 承载，由类库名与接口名（Transport=L1、DataLink=L2、Session/Pipeline=应用层）隐式表达。
+    </div>
+  </section>
+
+  <!-- ───────────── 3 ───────────── -->
+  <section id="s3">
+    <h2><span class="num">3</span>DeviceLink.Pipeline 逐类职责</h2>
+    <h3>3.1 装配与调度（非 Layering）</h3>
+    <table>
+      <thead><tr><th>类 / 接口</th><th>职责</th><th>必要性说明</th><th>状态</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>CommunicationPipelineBuilder</code></td>
+          <td>链式装配通信栈；未指定帧策略时按 <code>ProtocolRegistry</code> 推导（推导不出直接抛异常，不做静默兜底）；自动补 <code>DirectDataLink</code> 与 <code>RequestScheduler</code>（可用 <code>UseRequestSchedulerOptions</code> 配置）</td>
+          <td><b>核心运行时入口</b>：所有设备工厂（<code>DeviceCommSettings</code> 等）最终都走这里；无它无法确保帧策略与调度器一致装配</td>
+          <td><span class="tag keep">保留</span></td>
+        </tr>
+        <tr>
+          <td><code>CommunicationPipeline</code></td>
+          <td>装配结果载体（<code>Transport/DataLink/RequestChannel/Protocol</code>），统一资源所有权链</td>
+          <td><b>必要</b>：<code>DeviceBase.Pipeline</code> 持有它；资源释放责任链（Channel→DataLink→Transport）靠它收口</td>
+          <td><span class="tag keep">保留</span></td>
+        </tr>
+        <tr>
+          <td><code>PipelinePresets</code></td>
+          <td>预定义工厂方法（串口/TCP/Modbus/SCPI/MQTT 管道）</td>
+          <td><b>无调用方</b>（仅 README 示例），与 <code>CommunicationPipelineBuilder</code> 能力完全重复且增加平行入口</td>
+          <td><span class="tag del">已删除</span></td>
+        </tr>
+        <tr>
+          <td><code>ProtocolRegistry</code><br><span style="color:#64748b">（私有嵌套 <code>ProtocolDefinition</code>）</span></td>
+          <td>帧策略登记表：按协议类型登记帧策略工厂（<code>Register(type, createFrameStrategy)</code>），供 Builder 推导 <code>DirectDataLink</code> 的帧策略（<code>IsRegistered</code> / <code>TryCreateFrameStrategy</code>）</td>
+          <td><b>核心</b>：<code>CommunicationPipelineBuilder</code> 推导帧策略的来源；新增协议只改一处。原顶层公开 <code>ProtocolDefinition</code> 无外部引用，收为私有嵌套</td>
+          <td><span class="tag keep">保留</span> <span class="tag merged">嵌套化</span></td>
+        </tr>
+        <tr>
+          <td><code>RequestScheduler</code></td>
+          <td>请求串行化（<code>_gate</code>）、连接生命周期（Open/Close）、懒重连、安全重发判定、探针执行（带超时）、实现 <code>IConnectionStateSource</code>；内部通过 <code>HealthHost</code> 适配健康监测器</td>
+          <td><b>核心</b>：无会话协议（Modbus RTU/SCPI/ConST）的请求-响应配对、重连、状态机、心跳全部依赖它；设备层无需各写一套</td>
+          <td><span class="tag keep">保留</span></td>
+        </tr>
+        <tr>
+          <td><code>RequestSchedulerOptions</code></td>
+          <td>请求超时/重连次数与指数退避/校验超时/心跳周期阈值等配置 + <code>GetReconnectDelayMs</code></td>
+          <td><b>必要</b>：调度行为全部由配置驱动；由 <code>DeviceCommSettings.RequestSchedulerOptions</code> 注入</td>
+          <td><span class="tag keep">保留</span></td>
+        </tr>
+        <tr>
+          <td><code>ConnectionStateMachine</code>（internal）</td>
+          <td>只负责：线程安全持有 <code>ConnectionState</code>、状态变化去重、<code>ConnectionStateChanged</code> 事件分发（处理器异常隔离）</td>
+          <td><b>有意义</b>：<code>RequestScheduler</code> 状态迁移与事件分发的单一职责组件；拆出后调度器不再混入状态实现细节；重连/心跳不依赖它以外的逻辑</td>
+          <td><span class="tag keep">保留</span></td>
+        </tr>
+        <tr>
+          <td><code>ConnectionHealthMonitor</code>（internal）<br><span style="color:#64748b">+ <code>IConnectionHealthHost</code> / 嵌套 <code>HealthHost</code></span></td>
+          <td>只负责：后台心跳周期（<code>EnableHealthMonitor</code>）与失效后的指数退避自动重连；通过宿主接口调用打开/关闭/探针/状态迁移</td>
+          <td><b>有意义</b>：把“定时策略 + 重连循环”从请求调度中分离，避免 <code>RequestScheduler</code> 膨胀为 700 行混合职责；无心跳时永不启动，零开销</td>
+          <td><span class="tag keep">保留</span></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>3.2 Layering 文件夹（已整体删除）</h3>
+    <p>原 Layering 子系统（OSI 画像、组件登记与装配校验，精简后曾保留 10 个类型）已于 2026-12-25 的
+    Core 链路清理中<b>整体删除</b>。决策口径：OSI 七层模型保留为设计方法论，层次约定只在
+    <code>docs/OSI层次归属.md</code> 承载，代码不再包含层级定义；层次由类库名与接口名隐式表达
+    （Transport=L1、DataLink=L2、Session/Pipeline=应用层）。逐类处置记录见第 4 节。</p>
+  </section>
+
+  <!-- ───────────── 4 ───────────── -->
+  <section id="s4">
+    <h2><span class="num">4</span>已删子系统与类型处置记录</h2>
+    <h3>4.1 Layering 子系统（2026-12-25 整体删除）</h3>
+    <table>
+      <thead><tr><th>类型</th><th>删除前状态</th><th>处置</th><th>原因 / 去向</th></tr></thead>
+      <tbody>
+        <tr><td><code>OsiLayer</code> / <code>OsiLayerSet</code> / <code>OsiStackProfile</code> / <code>OsiProfiles</code>（12 个内置画像）</td><td>画像模型与内置协议画像库</td><td><span class="tag del">删除</span></td><td>OSI 层次校验从运行期机制改为文档方法论；协议 × 层次矩阵移入 <code>docs/OSI层次归属.md</code></td></tr>
+        <tr><td><code>OsiLayerRegistry</code> / <code>OsiComponentDescriptor</code> / <code>OsiComponentRegistrations</code></td><td>类型→层归属登记表与组件登记清单</td><td><span class="tag del">删除</span></td><td>不再需要"谁在哪层"的运行期登记；组件职责以类库划分表达</td></tr>
+        <tr><td><code>OsiAssembler</code> / <code>OsiViolation</code>（+<code>OsiViolationKind</code>/<code>OsiSeverity</code>） / <code>OsiStackReport</code> / <code>OsiStackViolationException</code></td><td>校验引擎、违规记录与结果载体</td><td><span class="tag del">删除</span></td><td>装配期不再校验层次；红线约束由文档与代码评审承担</td></tr>
+      </tbody>
+    </table>
+    <h3>4.2 其他清理项（同批删除）</h3>
+    <table>
+      <thead><tr><th>类型</th><th>原位置</th><th>处置</th><th>原因</th></tr></thead>
+      <tbody>
+        <tr><td><code>FixedLengthFrameStrategy</code> / <code>LengthPrefixedFrameStrategy</code> / <code>FrameTerminationPolicy</code></td><td><code>DeviceLink.DataLink</code></td><td><span class="tag del">删除</span></td><td>零/无生产引用；<code>DelimiterFrameStrategy</code> 固化为单终止符去重行为，不再有终止符追加策略参数（<code>LengthPrefixedFrameStrategy</code> 随 <code>ModbusTcpCodec</code> 一并删除）</td></tr>
+        <tr><td><code>ModbusTcpCodec</code></td><td><code>DeviceLink.Protocol</code></td><td><span class="tag del">删除</span></td><td>无任何设备驱动使用；Modbus RTU（串口/TCP 承载口径）保留</td></tr>
+        <tr><td><code>Response</code></td><td><code>DeviceLink.Protocol</code></td><td><span class="tag del">删除</span></td><td>零引用孤儿类型</td></tr>
+        <tr><td><code>UdpTransport</code> / <code>UdpOptions</code></td><td><code>DeviceLink.Transport</code></td><td><span class="tag del">删除</span></td><td>全仓零构造调用</td></tr>
+        <tr><td><code>ZigbeeTransport</code> / <code>ZM32Module</code> / <code>IZigbeeModule</code> / <code>IZigbeeConfigurator</code> / <code>ZigbeeOptions</code> / <code>ZigbeeModuleType</code></td><td><code>DeviceLink.Transport</code></td><td><span class="tag del">删除</span></td><td>簇内闭环、簇外零引用；保留 Serial/Tcp/Bluetooth/Loopback 及其配置模型</td></tr>
+        <tr><td>Builder API：<code>UseOsiProfile</code> / <code>StrictOsi</code> / <code>Configure</code>；Pipeline：<code>OsiReport</code>、<code>RequestSchedulerOptions</code> 属性、<code>OpenAsync/CloseAsync/SendAndReceiveAsync</code></td><td><code>DeviceLink.Pipeline</code></td><td><span class="tag del">删除</span></td><td>OSI 校验机制删除后的连带清理；DeviceBase 一律直接走 <code>Pipeline.RequestChannel</code>；<code>RequestScheduler</code> 移除带 name 构造函数</td></tr>
+      </tbody>
+    </table>
+    <p>数量现状（按 <code>**/*.cs</code> 实际统计）：Transport 10 个源文件、DataLink 12 个、Protocol 11 个、Session 5 个、Pipeline 6 个、DeviceBase 6 个；Layering 目录不复存在。</p>
+  </section>
+
+  <!-- ───────────── 5 ───────────── -->
+  <section id="s5">
+    <h2><span class="num">5</span>本次删除 / 合并清单</h2>
+    <table>
+      <thead><tr><th>动作</th><th>原位置</th><th>具体变更</th></tr></thead>
+      <tbody>
+        <tr><td><span class="tag del">删除文件</span></td><td><code>Layering/IOsiComponent.cs</code></td><td>唯一实现为 <code>OsiComponentDescriptor</code>；描述符不再实现接口，<code>OsiAssembler.Components/Add/AddRange</code> 使用 <code>OsiComponentDescriptor</code></td></tr>
+        <tr><td><span class="tag del">删除文件</span></td><td><code>Layering/OsiComponentDeclaration.cs</code></td><td>登记元数据改为 <code>OsiLayerRegistry</code> 私有 <code>Entry</code>；不再暴露无实例的公开元数据类型</td></tr>
+        <tr><td><span class="tag del">删除文件</span></td><td><code>OsiComponentFactory.cs</code></td><td>实例→描述符解析并入 <code>OsiLayerRegistry.Describe</code>（登记表优先 + 自定义接口兜底 + RequestScheduler 拒绝）</td></tr>
+        <tr><td><span class="tag del">删除文件</span></td><td><code>Layering/OsiLayerInfo.cs</code></td><td>层号/层名等元信息并入 <code>OsiLayerSet</code> 静态方法；删除未使用的 <code>Responsibility</code></td></tr>
+        <tr><td><span class="tag del">删除文件</span></td><td><code>OsiStackBuilder.cs</code></td><td>无生产调用；测试改用真实 <code>CommunicationPipelineBuilder.Build()</code> 或 <code>OsiAssembler</code>；文档示例同步</td></tr>
+        <tr><td><span class="tag del">删除类型</span></td><td><code>CommunicationPipelineBuilder.cs</code> 末尾 <code>PipelinePresets</code></td><td>无调用代码，示例改直接使用 <code>CommunicationPipelineBuilder</code></td></tr>
+        <tr><td><span class="tag merged">嵌套化</span></td><td><code>ProtocolRegistry.cs</code> 的 <code>ProtocolDefinition</code></td><td>降为 <code>ProtocolRegistry</code> 私有嵌套类（仅内部字典使用）</td></tr>
+        <tr><td><span class="tag merged">此前调整</span></td><td><code>Layering/ConnectionState.cs</code>（更早版本）</td><td><code>ConnectionState</code>/<code>ConnectionStateChangedEventArgs</code>/<code>IConnectionStateSource</code> 已迁至 <code>DeviceLink.Requests</code>（Session 程序集），由调度器与 MQTT 共用</td></tr>
+        <tr><td><span class="tag del">删除目录</span>（2026-12-25 Core 链路清理）</td><td><code>core/pipeline/DeviceLink.Pipeline/Layering/</code> 整族</td><td>删除 <code>OsiLayer</code>、<code>OsiLayerSet</code>、<code>OsiStackProfile</code>、<code>OsiProfiles</code>（12 个内置画像）、<code>OsiLayerRegistry</code>、<code>OsiComponentDescriptor</code>、<code>OsiComponentRegistrations</code>、<code>OsiAssembler</code>、<code>OsiViolation</code>（+<code>OsiViolationKind</code>/<code>OsiSeverity</code>）、<code>OsiStackReport</code>、<code>OsiStackViolationException</code>；OSI 七层保留为设计方法论，层次约定移至 <code>docs/OSI层次归属.md</code></td></tr>
+        <tr><td><span class="tag del">删除类型</span>（2026-12-25）</td><td><code>DeviceLink.Transport</code></td><td>删除 <code>UdpTransport</code>/<code>UdpOptions</code>（全仓零构造调用）与 Zigbee 整簇：<code>ZigbeeTransport</code>、<code>ZM32Module</code>、<code>IZigbeeModule</code>/<code>IZigbeeConfigurator</code>、<code>ZigbeeOptions</code>、<code>ZigbeeModuleType</code>（簇内闭环、簇外零引用）；保留 Serial/Tcp/Bluetooth/Loopback 及 <code>SerialPortOptions</code>/<code>TcpOptions</code>/<code>BluetoothOptions</code></td></tr>
+        <tr><td><span class="tag del">删除类型</span>（2026-12-25）</td><td><code>DeviceLink.DataLink</code></td><td>删除 <code>FixedLengthFrameStrategy</code>、<code>LengthPrefixedFrameStrategy</code>、<code>FrameTerminationPolicy</code>；<code>DelimiterFrameStrategy</code> 固化为单终止符去重行为（不再有终止符追加策略参数）</td></tr>
+        <tr><td><span class="tag del">删除类型</span>（2026-12-25）</td><td><code>DeviceLink.Protocol</code></td><td>删除零引用孤儿类型 <code>Response</code>；删除 <code>ModbusTcpCodec</code>（无任何设备驱动使用，随删 MBAP 长度前缀策略 <code>LengthPrefixedFrameStrategy</code>）；Modbus RTU 保留</td></tr>
+        <tr><td><span class="tag del">API 收紧</span>（2026-12-25）</td><td><code>DeviceLink.Pipeline</code></td><td><code>ProtocolRegistry</code> 瘦身为帧策略登记（<code>Register(type, createFrameStrategy)</code>/<code>IsRegistered</code>/<code>TryCreateFrameStrategy</code>）；Builder 移除 <code>UseOsiProfile</code>/<code>StrictOsi</code>/<code>Configure</code>/<code>ValidateOsi</code>；<code>CommunicationPipeline</code> 移除 <code>OsiReport</code>、<code>RequestSchedulerOptions</code> 属性与 <code>OpenAsync/CloseAsync/SendAndReceiveAsync</code>（一律走 <code>Pipeline.RequestChannel</code>）；<code>RequestScheduler</code> 移除带 name 构造函数</td></tr>
+      </tbody>
+    </table>
+    <div class="note">
+      影响面：公共 API 变化仅限 <code>OsiAssembler.Add/AddRange</code> 参数由 <code>IOsiComponent</code> 收紧为 <code>OsiComponentDescriptor</code>、删除 <code>OsiStackBuilder/OsiLayerInfo/OsiComponentFactory/OsiComponentDeclaration/PipelinePresets</code>；本仓库内调用方均已同步，构建 0 警告 0 错误、170 测试通过。（该批调整后，2026-12-25 Core 链路清理再次删除 Layering 全族与上表所列类型，构建 0 警告 0 错误、<code>DeviceLink.Tests</code> 131/131 通过。）
+    </div>
+  </section>
+
+  <!-- ───────────── 6 ───────────── -->
+  <section id="s6">
+    <h2><span class="num">6</span>其他核心类库逐类定位</h2>
+
+    <h3>6.1 DeviceLink.Transport（L1，10 个源文件）</h3>
+    <table>
+      <thead><tr><th>类型</th><th>职责</th><th>必要性</th></tr></thead>
+      <tbody>
+        <tr><td><code>IPhysicalTransport</code></td><td>L1 契约：Name/IsOpen/Connect/Close/Read/Write/ClearReceiveBuffer/Dispose</td><td>核心接口；所有传输的统一契约，DevicBase/Pipeline 只依赖它</td></tr>
+        <tr><td><code>SerialPortTransport</code></td><td>串口字节读写；断链标记 <code>_linkBroken</code>、真实 <code>IsOpen</code>、IO 异常转 <code>ConnectionException</code>、重建前释放旧实例</td><td>串口设备（DPSEX/ConST/PS02/ZQWL 等）运行主路径</td></tr>
+        <tr><td><code>TcpTransport</code></td><td>TCP 连接/读写；EOF 检测、IO 断链转 <code>ConnectionException</code>、旧 socket/stream 清理、连接超时</td><td>网络设备（ConST over TCP、SCPI over TCP、Modbus TCP）主路径</td></tr>
+        <tr><td><code>BluetoothTransport</code></td><td>蓝牙 SPP 连接/读写；断链标记与资源清理</td><td>蓝牙设备通道</td></tr>
+        <tr><td><code>LoopbackTransport</code></td><td>内存回环字节通道（<code>OnSend</code>/<code>EnqueueReceive</code>）</td><td>单元测试核心替身；DPSEX/框架测试依赖</td></tr>
+        <tr><td colspan="3"><span class="tag warn">关于 USB</span> USB 占位实现（<code>UsbTransport</code>/<code>UsbOptions</code>）已删除：USB 的包/事务/传输类型由 OS 驱动完成，若日后实现应做成 L1 字节/报告通道适配器，不应补 OSI L4。</td></tr>
+        <tr><td><code>TransportException</code> / <code>ConnectionException</code> / <code>TransportTimeoutException</code></td><td>传输异常层次：通用 / 连接失效（断链、连接失败）/ 连接超时</td><td>上层安全重发分类依赖（<code>ConnectionException</code> 是核心信号）</td></tr>
+        <tr><td><code>SerialPortOptions / TcpOptions / BluetoothOptions</code></td><td>各传输的 L1 配置模型</td><td>配置载体（<code>UdpOptions</code> 与 Zigbee 配置簇已于 2026-12-25 随实现一并删除）</td></tr>
+        <tr><td><code>CommunicationLogger</code>（静态）</td><td>HTML 通信日志静态实现/外观</td><td><span class="tag opt">兼容保留</span> 设备层已改为可注入 <code>ICommunicationLogger</code>，默认适配此类；新代码不直接用静态</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6.2 DeviceLink.DataLink（L2，12 个源文件）</h3>
+    <table>
+      <thead><tr><th>类型</th><th>职责</th><th>必要性</th></tr></thead>
+      <tbody>
+        <tr><td><code>IDataLink</code></td><td>L2 契约：Open/Close/SendAndReceiveFrame/SendFrame/ReceiveFrame/IsOpen/Transport</td><td>Pipeline 与设备层的链路抽象</td></tr>
+        <tr><td><code>IFrameStrategy</code></td><td>L2 帧规则契约：<code>BuildFrame</code> + <code>TryParseFrame</code></td><td>所有帧格式的统一扩展点；<code>DirectDataLink</code> 的唯一帧策略依赖</td></tr>
+        <tr><td><code>DirectDataLink</code></td><td>实际运行 L2：写帧、接收循环（轮询→读取→累积→解析→超时）、写前/写中失败分类、原始帧通道实现</td><td>点对点协议（串口/TCP/蓝牙等）唯一 L2 实现</td></tr>
+        <tr><td><code>DelimiterFrameStrategy / ModbusRtuFrameStrategy / ZqwlFrameStrategy / CpplV3FrameStrategy / ModbusOverCpplV3FrameStrategy</code></td><td>各类帧定界与校验：分隔符（单终止符去重）/Modbus CRC/私有帧/CPPI V3</td><td>协议栈必需；由 <code>ProtocolRegistry</code> 工厂或设备显式选用（<code>FixedLengthFrameStrategy</code>/<code>LengthPrefixedFrameStrategy</code> 已于 2026-12-25 删除）</td></tr>
+        <tr><td><code>IRawFrameChannel</code> / <code>RawFrameOptions</code></td><td>设备掌控帧边界的原始帧通道契约（CPPI V3/PS02 转接板使用）</td><td>避免设备层越级操作 Transport；负责字节循环与超时，帧边界由回调判定（已登记的显式特例）</td></tr>
+        <tr><td><code>DataLinkOptions</code></td><td>接收超时/空闲超时/轮询间隔/累积上限</td><td>链路层超时与防 OOM 配置</td></tr>
+        <tr><td><code>ModbusCrc16</code></td><td>Modbus CRC16 计算/校验辅助</td><td>Modbus RTU 帧策略与编解码共用</td></tr>
+        <tr><td><code>DataLinkException</code> / <code>FrameTimeoutException</code> / <code>RequestNotSentException</code> / <code>FrameFormatException</code></td><td>链路层异常：超时/未送达/坏帧</td><td>调度器安全重发唯一判据 <code>RequestNotSentException</code>；坏帧归应用层读重试</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6.3 DeviceLink.Protocol（L7，11 个源文件）</h3>
+    <table>
+      <thead><tr><th>类型</th><th>职责</th><th>必要性</th></tr></thead>
+      <tbody>
+        <tr><td><code>IProtocolCodec</code></td><td>L7 契约：Encode/DecodeText/IsErrorResponse/ProtocolName/PayloadIncludesTerminator</td><td>设备层发送/接收的统一编解码接口</td></tr>
+        <tr><td><code>IProtocolResponseValidator</code></td><td>可选：响应结构校验（如事务标识等自定义校验）</td><td><code>DeviceBase.SendAsync</code> 在解码前调用</td></tr>
+        <tr><td><code>IFramedProtocol</code></td><td>可选：协议自带帧终止符</td><td>供 <code>ProtocolRegistry</code> 自动推导 <code>DelimiterFrameStrategy</code></td></tr>
+        <tr><td><code>ConSTCodec / ScpiCodec / ModbusRtuCodec / ZqwlCodec</code></td><td>各协议命令编码、响应解码、错误响应判定、业务字段提取</td><td>设备类直接依赖；<code>ModbusTcpCodec</code> 已于 2026-12-25 删除（无设备驱动使用）</td></tr>
+        <tr><td><code>Command / CommandKind / NumericText</code></td><td>逻辑命令（读/写/非查询、参数、Retryable）与数值文本解析模型</td><td>所有设备命令的通用数据模型（<code>Response</code> 零引用孤儿类型已删除）</td></tr>
+        <tr><td><code>ProtocolException</code></td><td>协议层解析异常</td><td>Modbus/编解码解析失败时的显式错误类型</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6.4 DeviceLink.Session（5 个源文件）</h3>
+    <table>
+      <thead><tr><th>类型</th><th>职责</th><th>必要性</th></tr></thead>
+      <tbody>
+        <tr><td><code>IRequestChannel</code></td><td>请求/响应通道契约（<code>Open/Close/SendAndReceive/SendOnly/ReceiveOnly/IsOpen</code>）</td><td>调度器与 MQTT 会话的统一抽象，DeviceBase 只依赖它</td></tr>
+        <tr><td><code>RequestException</code> / <code>RequestTimeoutException</code> / <code>RequestConnectionException</code></td><td>请求层异常</td><td><code>DeviceBase</code> 依据异常类型决定是否重试；连接异常不叠加重试</td></tr>
+        <tr><td><code>ConnectionState</code> / <code>ConnectionStateChangedEventArgs</code> / <code>IConnectionStateSource</code></td><td>连接状态契约与事件参数（<code>Disconnected/Connecting/Verifying/Connected/Faulted</code>）</td><td>统一 <code>RequestScheduler</code> 与 <code>MqttSession</code> 的可观测状态；<code>DeviceBase</code> 面向接口订阅并触发 <code>OnReconnectedAsync</code></td></tr>
+        <tr><td><code>MqttSession</code> / <code>MqttSessionOptions</code></td><td>MQTT 协议会话：连接/订阅/请求-响应（QoS ExactlyOnce）、KeepAlive、TLS/认证、状态迁移与断链清理</td><td>MQTT 设备通道；协议自身会话语义（L5）的独立实现，不套用调度器重连/心跳</td></tr>
+      </tbody>
+    </table>
+
+    <h3>6.5 DeviceLink.DeviceBase（6 个源文件）</h3>
+    <table>
+      <thead><tr><th>类型</th><th>职责</th><th>必要性</th></tr></thead>
+      <tbody>
+        <tr><td><code>DeviceBase</code></td><td>设备基类：发送/接收/错误检测/幂等读重试/<code>VerifyConnectionAsync</code> 探针/<code>SendProbeAsync</code>/<code>OnReconnectedAsync</code>/连接状态转发/可注入 <code>CommunicationLogger</code>/多种通信构造</td><td>所有设备类（8 个设备库）的唯一基类</td></tr>
+        <tr><td><code>DeviceCommSettings</code></td><td>通信配置基类：统一组装管道、转发 <code>DataLinkOptions</code>/<code>RequestSchedulerOptions</code>/<code>RetryOptions</code>、帧策略显式注入</td><td>配置注入总入口；<code>BuildPipeline</code> 唯一装配路径</td></tr>
+        <tr><td><code>SerialPortSettings</code></td><td>串口配置；<code>CreateLegacy</code> 命名预设统一旧构造默认值（DTR/RTS 开、5000/50）；标准构造默认 8N1/DTR 关/10000/100</td><td>串口设备配置；解决默认值分裂问题</td></tr>
+        <tr><td><code>TcpSettings</code> / <code>MqttSettings</code> / <code>BluetoothSettings</code></td><td>TCP/ MQTT/蓝牙配置类（对应传输/会话装配）</td><td>设备通过配置注入选择连接方式</td></tr>
+        <tr><td><code>RetryOptions</code></td><td>幂等读事务重试（默认 3 次/500ms）</td><td>官方应用层重试归属；写命令不重试</td></tr>
+        <tr><td><code>DeviceException</code> / <code>DeviceProtocolException</code> / <code>DeviceDecodeException</code></td><td>设备层异常：协议错误响应不重试 / 解码失败可重试</td><td><code>SendForResultAsync</code> 重试判定边界</td></tr>
+        <tr><td><code>ICommunicationLogger</code> / <code>HtmlFileCommunicationLogger</code></td><td>日志契约 + 默认 HTML 文件适配器；<code>DeviceBase.CommunicationLogger</code> 实例属性可替换</td><td>日志注入化；默认保持既有落盘行为</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ───────────── 7 ───────────── -->
+  <section id="s7">
+    <h2><span class="num">7</span>设备类库与测试项目</h2>
+    <table>
+      <thead><tr><th>项目</th><th>作用 / 主要类型</th><th>备注</th></tr></thead>
+      <tbody>
+        <tr><td><code>DeviceLink.Device.DPSEX</code></td><td>DPSEX 智能数字压力模块（ConST 协议串口/TCP/MQTT）；主类 <code>DPSEX</code>（文件 <code>DPSEXBase.cs</code>）+ Datas DTO</td><td>已实现 <code>VerifyConnectionAsync</code>（OVER 探针）与 <code>OnReconnectedAsync</code>；完整流程实验设备</td></tr>
+        <tr><td><code>DeviceLink.Device.ConST171A</code></td><td>ConST171A 压力控制器（SCPI over 串口/TCP/蓝牙）<code>ConST171Base</code> + DTO</td><td>串口配置：DTR/RTS 关、链路 15000/100、重连 2 次</td></tr>
+        <tr><td><code>DeviceLink.Device.ConST685</code></td><td>ConST685 温控/校准相关 SCPI 设备 <code>ConST685Base</code> + 扫描/校准 DTO</td><td>设备命令封装</td></tr>
+        <tr><td><code>DeviceLink.Device.ConST860</code></td><td>ConST860/870 设备 <code>ConST860</code> + 控压/滤波等 DTO</td><td>设备命令封装</td></tr>
+        <tr><td><code>DeviceLink.Device.ConST326EX</code></td><td>DPCEX/ConST326EX 设备 <code>DPCEXBase</code> + <code>VersionType</code></td><td>SCPI 设备封装</td></tr>
+        <tr><td><code>DeviceLink.Device.PS02</code></td><td>PS02 转接板/多板卡（CPPI V3 + Modbus RTU + 原始帧通道）<code>PS02Base</code> + <code>ConverterEnums</code>/寄存器与 DTO</td><td>使用 <code>IRawFrameChannel</code> 的典型设备</td></tr>
+        <tr><td><code>DeviceLink.Device.UMC1200</code></td><td>UMC1200 Modbus RTU 设备 <code>UMC1200</code> + 寄存器模型</td><td>设备命令封装</td></tr>
+        <tr><td><code>DeviceLink.Device.ZQWL</code></td><td>ZQWL 继电器模块 BNRC8/16/32（ZQWL 协议）<code>BnrcRelayBase</code> 等</td><td>设备命令封装</td></tr>
+        <tr><td><code>tests/DeviceLink.Tests</code></td><td>框架单测：传输/链路/协议/管线装配/重试/连接健康/串口默认值等（131 用例）</td><td>回归防线</td></tr>
+        <tr><td><code>tests/DeviceLink.Tests.DPSEX</code> 等设备测试项目</td><td>真机串口/网络验证（DPSEX、ConST171A/685/860、PS02、ZQWL、DPCEX 等）</td><td>依赖现场硬件；无端口时自动跳过</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ───────────── 8 ───────────── -->
+  <section id="s8">
+    <h2><span class="num">8</span>判断“类是否有必要”的标准与结论</h2>
+    <ol>
+      <li><b>是否参与运行主链路？</b> 装配时（Builder/ProtocolRegistry）或收发时（DeviceBase→Scheduler→DataLink→Transport）实际执行。</li>
+      <li><b>是否是契约/扩展点？</b> 如 <code>IFrameStrategy</code>、<code>IProtocolCodec</code>、<code>IPhysicalTransport</code>、<code>IRequestChannel</code>、<code>IConnectionStateSource</code>、<code>ICommunicationLogger</code>——决定可替换性与分层边界。</li>
+      <li><b>是否是链路必须的数据模型？</b> 如 <code>Command</code>、<code>ConnectionState</code>、配置类与异常类型。</li>
+      <li><b>仅测试/文档使用或无调用方 → 删除或合并。</b> 此前据此处理了 6 个类型；2026-12-25 Core 链路清理再次删除 Layering 全族、UDP/Zigbee 传输、FixedLength/LengthPrefixed/FrameTerminationPolicy、ModbusTcpCodec、Response 等（见第 4/5 节）。</li>
+    </ol>
+    <div class="note">
+      结论：清理后，每个保留类都在“运行期请求链路 / 状态与日志契约 / 协议与设备驱动”中有明确且唯一的职责；不再存在只被单个实现或示例引用的中间类。OSI 七层保留为设计方法论，层次约定只在 <code>docs/OSI层次归属.md</code> 承载。验证：<code>dotnet build DeviceLink.sln</code> 0 警告 0 错误；<code>DeviceLink.Tests</code> 131/131 通过。
+    </div>
+  </section>
+
+  <footer>DeviceLink 类库与类职责总览 · 本地自包含 HTML · 2026-12-25</footer>
+</div>
+</body>
+</html>

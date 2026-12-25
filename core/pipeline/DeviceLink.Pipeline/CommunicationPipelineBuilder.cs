@@ -1,9 +1,8 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using DeviceLink.DataLink;
-using DeviceLink.Pipeline.Layering;
 using DeviceLink.Protocol;
 using DeviceLink.Session;
 using DeviceLink.Transport;
@@ -17,8 +16,7 @@ namespace DeviceLink.Pipeline
     ///
     /// 构建时做三件事（缺一不可）：
     /// 1. <b>补缺</b>：未显式给出的 L2 帧策略按 <see cref="ProtocolRegistry"/> 推导，未给出的请求通道自动补应用层调度器 <see cref="RequestScheduler"/>；
-    /// 2. <b>校验</b>：按协议画像做一次 OSI 层次校验，报告挂在 <see cref="CommunicationPipeline.OsiReport"/> 上；
-    ///    注意 <see cref="RequestScheduler"/> 属于应用层基础设施，不计入协议堆栈；
+    /// 2. <b>报错</b>：帧策略推导不出来直接抛异常，绝不静默兜底 —— 用错帧策略的代价是协议层悄悄收到错帧；
     /// 3. <b>注入</b>：把日志工厂真正传给 L2/L5（过去是个空开关）。
     ///
     /// 使用示例：
@@ -29,10 +27,10 @@ namespace DeviceLink.Pipeline
     ///     .UseProtocol(new ConSTCodec(255))
     ///     .Build();
     ///
-    /// // Modbus TCP：帧策略自动选中 MBAP 长度前缀分帧
+    /// // Modbus RTU：帧策略按从站地址推导为 RTU 帧解析
     /// var pipeline = new CommunicationPipelineBuilder()
     ///     .UseTransport(new TcpTransport("192.168.1.100", 502))
-    ///     .UseProtocol(new ModbusTcpCodec())
+    ///     .UseProtocol(new ModbusRtuCodec(1))
     ///     .Build();
     /// </code>
     /// </summary>
@@ -46,9 +44,6 @@ namespace DeviceLink.Pipeline
         private ILoggerFactory? _loggerFactory;
         private DataLinkOptions? _dataLinkOptions;
         private RequestSchedulerOptions? _requestSchedulerOptions;
-        private OsiStackProfile? _osiProfile;
-        private bool _strictOsi;
-        private readonly List<Action<CommunicationPipeline>> _configurations = new();
 
         /// <summary>
         /// 设置物理传输层
@@ -144,39 +139,6 @@ namespace DeviceLink.Pipeline
         }
 
         /// <summary>
-        /// 显式指定协议栈画像；缺省时按协议类型自动推导。
-        /// </summary>
-        /// <param name="profile">协议栈画像</param>
-        /// <returns>构建器</returns>
-        public CommunicationPipelineBuilder UseOsiProfile(OsiStackProfile profile)
-        {
-            _osiProfile = profile ?? throw new ArgumentNullException(nameof(profile));
-            return this;
-        }
-
-        /// <summary>
-        /// 严格模式：OSI 层次校验存在错误时直接抛 <see cref="OsiStackViolationException"/>，
-        /// 而不是只记日志。新增协议时建议开启。
-        /// </summary>
-        /// <returns>构建器</returns>
-        public CommunicationPipelineBuilder StrictOsi()
-        {
-            _strictOsi = true;
-            return this;
-        }
-
-        /// <summary>
-        /// 添加配置动作
-        /// </summary>
-        /// <param name="configuration">配置动作</param>
-        /// <returns>构建器</returns>
-        public CommunicationPipelineBuilder Configure(Action<CommunicationPipeline> configuration)
-        {
-            _configurations.Add(configuration ?? throw new ArgumentNullException(nameof(configuration)));
-            return this;
-        }
-
-        /// <summary>
         /// 构建通信管道
         /// </summary>
         /// <returns>通信管道</returns>
@@ -191,8 +153,6 @@ namespace DeviceLink.Pipeline
                 throw new InvalidOperationException(
                     "已显式提供请求通道（如 MqttSession），不能再配置 RequestSchedulerOptions；" +
                     "RequestScheduler 只在未提供请求通道时由框架自动创建。");
-
-            var logger = _loggerFactory?.CreateLogger("DeviceLink.Pipeline");
 
             // ── L2：帧策略未显式给出时按协议推导，推导不出来就报错，绝不静默用分隔符兜底 ──
             if (_dataLink == null)
@@ -232,17 +192,6 @@ namespace DeviceLink.Pipeline
             var pipeline = new CommunicationPipeline(
                 _transport, _dataLink, _requestChannel, _protocol, _loggerFactory);
 
-            // ── 装配即校验 ──
-            pipeline.OsiReport = ValidateOsi(logger);
-
-            if (_strictOsi && pipeline.OsiReport != null && !pipeline.OsiReport.IsValid)
-                throw new OsiStackViolationException(pipeline.OsiReport);
-
-            foreach (var configuration in _configurations)
-            {
-                configuration(pipeline);
-            }
-
             return pipeline;
         }
 
@@ -262,55 +211,6 @@ namespace DeviceLink.Pipeline
                 $"协议 {protocol.ProtocolName}({protocol.GetType().Name}) 未登记帧策略。" +
                 "请在 ProtocolRegistry 中登记，或显式调用 UseDataLink(...) 指定帧策略。" +
                 "此处不做静默兜底 —— 用错帧策略的代价是协议层悄悄收到错帧。");
-        }
-
-        /// <summary>
-        /// 执行 OSI 层次校验。画像或层归属缺失时返回 null（并在日志里告警），不阻断构建。
-        /// </summary>
-        private OsiStackReport? ValidateOsi(ILogger? logger)
-        {
-            OsiComponentRegistrations.EnsureRegistered();
-
-            var profile = _osiProfile
-                ?? ProtocolRegistry.TryResolveProfile(_protocol!, _transport, _requestChannel);
-
-            if (profile == null)
-            {
-                logger?.LogWarning(
-                    "[Pipeline] 协议 {Protocol} 没有对应的 OSI 画像，跳过层次校验。请在 ProtocolRegistry 中登记。",
-                    _protocol!.ProtocolName);
-                return null;
-            }
-
-            var assembler = new OsiAssembler();
-            try
-            {
-                if (_transport != null) assembler.Add(OsiComponentFactory.Describe(_transport));
-                if (_dataLink != null) assembler.Add(_dataLink);
-                else if (_frameStrategy != null) assembler.Add(OsiComponentFactory.Describe(_frameStrategy));
-                // RequestScheduler 是应用层请求调度服务（串行化/连接生命周期/安全重连），
-                // 不是 Modbus RTU/SCPI 等协议的协议层，因此不参与协议堆栈校验；
-                // 真正的协议会话（如 MqttSession）仍按协议层纳入校验。
-                if (_requestChannel != null && !(_requestChannel is RequestScheduler)) assembler.Add(_requestChannel);
-                assembler.Add(_protocol!);
-            }
-            catch (Exception ex) when (ex is ArgumentException || ex is InvalidOperationException)
-            {
-                logger?.LogWarning(ex, "[Pipeline] 组件层归属未登记，跳过 OSI 层次校验");
-                return null;
-            }
-
-            var report = assembler.Assemble(profile);
-
-            logger?.LogDebug("[Pipeline] OSI 装配报告:\n{Report}", report.ToTextTable());
-
-            foreach (var violation in report.Violations)
-            {
-                if (violation.Severity == OsiSeverity.Error)
-                    logger?.LogWarning("[Pipeline] OSI 层次错误: {Violation}", violation.ToString());
-            }
-
-            return report;
         }
     }
 
@@ -336,10 +236,6 @@ namespace DeviceLink.Pipeline
         /// </summary>
         public IRequestChannel RequestChannel { get; }
 
-        /// <summary>应用层请求调度配置；使用协议会话（如 MQTT）时为 null。</summary>
-        public RequestSchedulerOptions? RequestSchedulerOptions
-            => (RequestChannel as RequestScheduler)?.Options;
-
         /// <summary>
         /// 协议层
         /// </summary>
@@ -349,11 +245,6 @@ namespace DeviceLink.Pipeline
         /// 日志工厂
         /// </summary>
         public ILoggerFactory? LoggerFactory { get; }
-
-        /// <summary>
-        /// 装配时生成的 OSI 层次校验报告（无画像时为 null）
-        /// </summary>
-        public OsiStackReport? OsiReport { get; internal set; }
 
         /// <summary>
         /// 初始化通信管道
@@ -375,34 +266,6 @@ namespace DeviceLink.Pipeline
             RequestChannel = requestChannel ?? throw new ArgumentNullException(nameof(requestChannel));
             Protocol = protocol ?? throw new ArgumentNullException(nameof(protocol));
             LoggerFactory = loggerFactory;
-        }
-
-        /// <summary>
-        /// 打开管道
-        /// </summary>
-        /// <param name="ct">取消令牌</param>
-        public async Task OpenAsync(CancellationToken ct = default)
-        {
-            await RequestChannel.OpenAsync(ct).ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// 关闭管道
-        /// </summary>
-        public async Task CloseAsync()
-        {
-            await RequestChannel.CloseAsync().ConfigureAwait(false);
-        }
-
-        /// <summary>
-        /// 发送请求并接收响应
-        /// </summary>
-        /// <param name="request">请求数据</param>
-        /// <param name="ct">取消令牌</param>
-        /// <returns>响应数据</returns>
-        public async Task<byte[]> SendAndReceiveAsync(byte[] request, CancellationToken ct = default)
-        {
-            return await RequestChannel.SendAndReceiveAsync(request, ct).ConfigureAwait(false);
         }
 
         /// <inheritdoc/>
@@ -429,123 +292,6 @@ namespace DeviceLink.Pipeline
 
             if (DataLink == null)
                 Transport?.Dispose();
-        }
-    }
-
-    /// <summary>
-    /// 预定义的管道配置
-    /// </summary>
-    public static class PipelinePresets
-    {
-        /// <summary>
-        /// 创建串口通信管道（帧策略按协议自动推导）
-        /// </summary>
-        /// <param name="portName">串口名称</param>
-        /// <param name="baudRate">波特率</param>
-        /// <param name="address">设备地址</param>
-        /// <returns>通信管道</returns>
-        public static CommunicationPipeline CreateSerialPortPipeline(
-            string portName, int baudRate = 9600, byte address = 255)
-        {
-            return new CommunicationPipelineBuilder()
-                .UseTransport(new SerialPortTransport(portName, baudRate))
-                .UseProtocol(new ConSTCodec(address))
-                .Build();
-        }
-
-        /// <summary>
-        /// 创建 TCP 通信管道（帧策略按协议自动推导）
-        /// </summary>
-        /// <param name="host">主机地址</param>
-        /// <param name="port">端口号</param>
-        /// <param name="address">设备地址</param>
-        /// <returns>通信管道</returns>
-        public static CommunicationPipeline CreateTcpPipeline(
-            string host, int port, byte address = 255)
-        {
-            return new CommunicationPipelineBuilder()
-                .UseTransport(new TcpTransport(host, port))
-                .UseProtocol(new ConSTCodec(address))
-                .Build();
-        }
-
-        /// <summary>
-        /// 创建 Modbus RTU 通信管道
-        /// </summary>
-        /// <param name="portName">串口名称</param>
-        /// <param name="baudRate">波特率</param>
-        /// <param name="slaveAddress">从站地址</param>
-        /// <returns>通信管道</returns>
-        public static CommunicationPipeline CreateModbusRtuPipeline(
-            string portName, int baudRate = 9600, byte slaveAddress = 1)
-        {
-            return new CommunicationPipelineBuilder()
-                .UseTransport(new SerialPortTransport(portName, baudRate))
-                .UseProtocol(new ModbusRtuCodec(slaveAddress))
-                .Build();
-        }
-
-        /// <summary>
-        /// 创建 Modbus TCP 通信管道（MBAP 长度前缀分帧，无会话层）
-        /// </summary>
-        /// <param name="host">主机地址</param>
-        /// <param name="port">端口号，默认 502</param>
-        /// <param name="unitId">单元标识</param>
-        /// <returns>通信管道</returns>
-        public static CommunicationPipeline CreateModbusTcpPipeline(
-            string host, int port = 502, byte unitId = 1)
-        {
-            return new CommunicationPipelineBuilder()
-                .UseTransport(new TcpTransport(host, port))
-                .UseProtocol(new ModbusTcpCodec(unitId))
-                .Build();
-        }
-
-        /// <summary>
-        /// 创建 SCPI 通信管道
-        /// </summary>
-        /// <param name="host">主机地址</param>
-        /// <param name="port">端口号</param>
-        /// <returns>通信管道</returns>
-        public static CommunicationPipeline CreateScpiPipeline(string host, int port)
-        {
-            return new CommunicationPipelineBuilder()
-                .UseTransport(new TcpTransport(host, port))
-                .UseProtocol(new ScpiCodec("\n"))
-                .Build();
-        }
-
-        /// <summary>
-        /// 创建 MQTT 通信管道
-        /// </summary>
-        /// <param name="brokerHost">MQTT Broker 地址</param>
-        /// <param name="brokerPort">MQTT Broker 端口号</param>
-        /// <param name="requestTopic">请求主题</param>
-        /// <param name="responseTopic">响应主题</param>
-        /// <param name="address">ConST 设备地址（默认 255）</param>
-        /// <param name="requestTimeoutMs">请求超时时间（毫秒，默认 5000）</param>
-        /// <returns>通信管道</returns>
-        public static CommunicationPipeline CreateMqttPipeline(
-            string brokerHost,
-            int brokerPort,
-            string requestTopic,
-            string responseTopic,
-            byte address = 255,
-            int requestTimeoutMs = 5000)
-        {
-            var session = new MqttSession(new MqttSessionOptions
-            {
-                BrokerHost = brokerHost,
-                BrokerPort = brokerPort,
-                RequestTopic = requestTopic,
-                ResponseTopic = responseTopic,
-                RequestTimeoutMs = requestTimeoutMs
-            });
-
-            return new CommunicationPipelineBuilder()
-                .UseRequestChannel(session)
-                .UseProtocol(new ConSTCodec(address))
-                .Build();
         }
     }
 }

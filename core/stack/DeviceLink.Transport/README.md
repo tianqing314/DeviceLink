@@ -2,7 +2,7 @@
 
 ## 概述
 
-`DeviceLink.Transport` 是 DeviceLink 框架的**物理传输层**实现，对应 OSI 模型的**物理层**。负责底层字节传输，提供统一的传输接口，屏蔽不同物理介质（串口、TCP、UDP、USB、蓝牙、Zigbee、回环）的差异。
+`DeviceLink.Transport` 是 DeviceLink 框架的**物理传输层**实现，对应 OSI 模型的**物理层**。负责底层字节传输，提供统一的传输接口，屏蔽不同物理介质（串口、TCP、蓝牙、回环）的差异。
 
 ## OSI 层级
 
@@ -11,11 +11,17 @@
 ## 主要职责
 
 1. **统一传输接口** - 定义 `IPhysicalTransport` 接口，提供标准化的连接、读取、写入操作
-2. **多介质支持** - 支持串口、TCP、UDP、USB、蓝牙、Zigbee、回环等多种物理传输方式
-3. **连接管理** - 管理物理连接的建立、维护和关闭
+2. **多介质支持** - 支持串口、TCP、蓝牙、回环等多种物理传输方式
+3. **连接管理** - 管理物理连接的建立、维护和关闭，维护真实的 `IsOpen` 断链状态
 4. **缓冲区管理** - 处理数据缓冲区的读写和清空
-5. **异常处理** - 提供传输层特定的异常类型
-6. **通信日志** - 提供 `CommunicationLogger` 静态类，记录完整通信链路日志到 HTML 文件
+5. **异常处理** - 提供传输层特定的异常类型；底层 IO 断链统一抛 `ConnectionException`
+6. **通信日志** - 保留静态 `CommunicationLogger`（HTML 文件日志）以兼容旧代码；新代码应使用 `DeviceBase.CommunicationLogger` 的 `ICommunicationLogger` 可注入实例
+
+> **传输层断链契约（所有实现必须遵守）**
+> 1. 底层 IO 断链（串口句柄失效 / TCP 对端关闭 EOF / 蓝牙 stream 断开）必须立即将 `IsOpen` 置为 `false`、释放旧资源并抛 `ConnectionException`（不得继续报告假连接）；
+> 2. 未连接时调用 `WriteAsync` 必须抛 `ConnectionException`，不得静默成功；
+> 3. 重建连接前必须 `Close + Dispose` 旧连接资源，避免句柄泄漏与端口占用；
+> 4. 本层只描述"发生了什么"（连接失效/写入失败），不做重连/重发决策（由 `RequestScheduler` / `DeviceBase` 负责）。
 
 ## 关键接口/类
 
@@ -38,24 +44,6 @@ public interface IPhysicalTransport : IDisposable
 }
 ```
 
-#### `IZigbeeModule`
-
-Zigbee 模块抽象接口，定义不同厂商 Zigbee 模块（XBee / CC2530 / ZM32）的通用操作：
-
-```csharp
-public interface IZigbeeModule
-{
-    string Name { get; }  // 模块名称，如 "XBee" / "CC2530" / "ZM32"
-    Task EnterCommandModeAsync(IPhysicalTransport transport, CancellationToken ct = default);  // 进入 AT 命令模式
-    Task ExitCommandModeAsync(IPhysicalTransport transport, CancellationToken ct = default);   // 退出 AT 命令模式
-    Task ConfigurePanIdAsync(IPhysicalTransport transport, ushort panId, CancellationToken ct = default);  // 配置 PAN ID (0x0000-0xFFFF)
-    Task ConfigureChannelAsync(IPhysicalTransport transport, byte channel, CancellationToken ct = default);  // 配置通讯信道 (11-26)
-    Task ConfigureDestinationAsync(IPhysicalTransport transport, ulong destAddress, CancellationToken ct = default);  // 配置目标地址
-    byte[] BuildDataFrame(byte[] data, string? destination = null);  // 构建数据帧
-    bool TryParseDataFrame(byte[] frame, out byte[] data, out string? source);  // 解析数据帧
-}
-```
-
 ### 传输实现
 
 #### `SerialPortTransport`
@@ -65,7 +53,7 @@ public interface IZigbeeModule
 - **构造方式**: `SerialPortTransport(SerialPortOptions, ILogger?)` 或便捷重载 `SerialPortTransport(portName, baudRate = 9600, dataBits = 8, stopBits = StopBits.One, parity = Parity.None, dtrEnable = false, rtsEnable = false, ILogger?)`
 - **特点**: 支持异步读写，DTR/RTS 信号控制，自动处理缓冲区管理
 - **使用场景**: 串口设备通信（如 RS232、RS485）
-- **异常**: 连接失败抛 `ConnectionException`，读写失败抛 `TransportException`
+- **异常**: 连接失败抛 `ConnectionException`；链路断链（IO/句柄失效）立即置 `IsOpen=false`、释放句柄并抛 `ConnectionException`；其他传输错误抛 `TransportException`
 
 #### `TcpTransport`
 
@@ -74,23 +62,7 @@ TCP 传输实现，封装 `System.Net.Sockets.TcpClient`：
 - **构造方式**: `TcpTransport(TcpOptions, ILogger?)` 或便捷重载 `TcpTransport(host, port, connectTimeoutMs = 5000, ILogger?)`
 - **特点**: 支持连接超时控制，禁用 Nagle 算法（`NoDelay = true`），异步操作
 - **使用场景**: 网络设备通信（如 TCP 服务器、仪器控制）
-- **异常**: 连接超时抛 `TransportTimeoutException`，连接失败抛 `ConnectionException`
-
-#### `UdpTransport`
-
-UDP 传输实现，封装 `System.Net.Sockets.UdpClient`：
-
-- **构造方式**: `UdpTransport(UdpOptions, ILogger?)` 或便捷重载 `UdpTransport(host, port, localPort = 0, ILogger?)`
-- **特点**: 无连接通信，适合广播或多播场景
-- **使用场景**: UDP 设备通信
-
-#### `UsbTransport`
-
-USB 传输实现：
-
-- **构造方式**: `UsbTransport(UsbOptions, ILogger?)` 或便捷重载 `UsbTransport(vendorId, productId, ILogger?)`
-- **特点**: 通过 VID/PID 标识 USB 设备
-- **注意**: 当前为 TODO 占位实现，需要根据具体 USB 库进行适配
+- **异常**: 连接超时抛 `TransportTimeoutException`，连接失败抛 `ConnectionException`；读端 EOF/IO 断链置 `IsOpen=false` 并抛 `ConnectionException`
 
 #### `LoopbackTransport`
 
@@ -110,24 +82,6 @@ USB 传输实现：
 - **特点**: 支持 MAC 地址和设备名称两种连接方式，设备发现、自动配对、TLS 认证配置
 - **使用场景**: 蓝牙串口设备（如蓝牙转串口模块、蓝牙仪器）
 - **依赖**: NuGet 包 `InTheHand.Net.Bluetooth`
-
-#### `ZigbeeTransport`
-
-Zigbee 传输层实现，封装串口传输和 Zigbee 模块配置：
-
-- **构造方式**: `ZigbeeTransport(ZigbeeOptions, ILogger?)` 或 `ZigbeeTransport(ZigbeeOptions, IZigbeeModule, ILogger?)`（使用自定义模块实例）
-- **特点**: 连接时自动进行模块配置（PAN ID / Channel / Destination），发送时自动通过模块的 `BuildDataFrame` 包装数据
-- **注意**: 目前 `CreateModule` 仅支持 `ZM32` 模块，`XBee` / `CC2530` 会抛 `NotSupportedException`
-- **使用场景**: Zigbee 无线设备组网通信
-
-#### `ZM32Module`
-
-周立功 ZM32 模块实现（`IZigbeeModule`）：
-
-- **构造方式**: `ZM32Module(ZigbeeOptions, ILogger?)`
-- **特点**: 支持 ZM32 系列 Zigbee 模块的 AT 指令配置和透明传输
-- **AT 指令**: `+++` 进入命令模式（等待 GuardTimeMs 并验证 OK）、`AT+PANID=XXXX`、`AT+CHANNEL=XX`、`AT+DESTADDR=XXXXXXXXXXXXXXXX`、`AT+EXIT` 退出
-- **传输模式**: 数据透传，`BuildDataFrame` / `TryParseDataFrame` 直接返回原始数据
 
 ### 通信日志
 
@@ -179,25 +133,6 @@ Zigbee 传输层实现，封装串口传输和 Zigbee 模块配置：
 | ReadBufferSize | int | 8192 | 读取缓冲区大小 |
 | WriteBufferSize | int | 4096 | 写入缓冲区大小 |
 
-#### `UdpOptions`
-
-| 属性 | 类型 | 默认值 | 描述 |
-|------|------|--------|------|
-| RemoteHost | string | "127.0.0.1" | 远程主机地址 |
-| RemotePort | int | 10001 | 远程端口号 |
-| LocalPort | int | 0 | 本地端口号（0=自动分配） |
-| ReadBufferSize | int | 8192 | 读取缓冲区大小 |
-| WriteBufferSize | int | 4096 | 写入缓冲区大小 |
-
-#### `UsbOptions`
-
-| 属性 | 类型 | 默认值 | 描述 |
-|------|------|--------|------|
-| VendorId | int | 0 | 厂商 ID |
-| ProductId | int | 0 | 产品 ID |
-| ReadBufferSize | int | 4096 | 读取缓冲区大小 |
-| WriteBufferSize | int | 4096 | 写入缓冲区大小 |
-
 #### `BluetoothOptions`
 
 | 属性 | 类型 | 默认值 | 描述 |
@@ -215,36 +150,6 @@ Zigbee 传输层实现，封装串口传输和 Zigbee 模块配置：
 | DeviceClassFilter | string? | null | 蓝牙设备类过滤（可选） |
 | EnableAuthentication | bool | true | 是否启用蓝牙安全认证 |
 | EnableEncryption | bool | false | 是否启用蓝牙加密 |
-
-#### `ZigbeeOptions`（继承 `SerialPortOptions`）
-
-| 属性 | 类型 | 默认值 | 描述 |
-|------|------|--------|------|
-| ModuleType | ZigbeeModuleType | ZM32 | Zigbee 模块类型 |
-| PanId | ushort | 0x1234 | PAN ID (0x0000-0xFFFF) |
-| Channel | byte | 0x0B (11) | 通讯信道 (11-26) |
-| DestinationAddress | ulong | 0 | 目标地址（64 位长地址） |
-| UseApiMode | bool | false | 是否使用 API 模式（仅 XBee 支持） |
-| GuardTimeMs | int | 1000 | 进入命令模式保护时间（毫秒） |
-| CommandTimeoutMs | int | 2000 | 命令模式超时时间（毫秒） |
-| ZM32_TargetNetworkAddress | ushort | 0x0000 | ZM32 目标网络地址（0xFFFF=广播所有，0xFFFD=广播非睡眠，0xFFFC=广播协调器/路由） |
-| ZM32_SendMode | byte | 0x01 | ZM32 发送模式（单播/广播/组播等） |
-| ZM32_DeviceType | byte | 0x00 | ZM32 设备类型（0=协调器，1=路由器，2=终端） |
-| ZM32_EnableAutoNetwork | bool | false | ZM32 是否启用自组网 |
-| ZM32_TargetGroupNumber | ushort | 0x0001 | ZM32 目标分组号（组播模式） |
-
-**辅助方法**: `ZigbeeOptions.FromSerialPortOptions(SerialPortOptions, ZigbeeModuleType = ZM32)` - 从串口配置创建 Zigbee 配置。
-
-#### `ZigbeeModuleType`（枚举）
-
-```csharp
-public enum ZigbeeModuleType
-{
-    XBee,     // Digi XBee 模块
-    CC2530,   // TI CC2530 模块
-    ZM32      // 周立功 ZM32 模块
-}
-```
 
 ### 异常类
 
@@ -335,28 +240,12 @@ var buffer = new byte[1024];
 int n = await transport.ReadAsync(buffer, 0, buffer.Length);
 ```
 
-### Zigbee 传输
-
-```csharp
-var options = new ZigbeeOptions
-{
-    PortName = "COM4",
-    BaudRate = 115200,
-    ModuleType = ZigbeeModuleType.ZM32,
-    PanId = 0x1234,
-    Channel = 11,
-    DestinationAddress = 0x1234567890ABCDEF
-};
-using var transport = new ZigbeeTransport(options);
-await transport.ConnectAsync();  // 自动完成 PAN ID / 信道 / 目标地址配置
-```
-
 ## 设计原则
 
 1. **单一职责** - 每个传输类只负责一种物理介质的传输
 2. **接口抽象** - 通过 `IPhysicalTransport` 接口实现多态
 3. **异步优先** - 所有操作都支持异步执行
-4. **可扩展性** - 易于添加新的传输介质实现（如自定义 Zigbee 模块实现 `IZigbeeModule`）
+4. **可扩展性** - 易于添加新的传输介质实现（实现 `IPhysicalTransport` 接口即可接入管道）
 5. **日志支持** - 内置日志记录与 `CommunicationLogger` 通信链路日志，便于调试和监控
 
 ## 注意事项
@@ -365,6 +254,6 @@ await transport.ConnectAsync();  // 自动完成 PAN ID / 信道 / 目标地址�
 2. 读写操作支持 `CancellationToken`，可用于实现超时控制
 3. 缓冲区管理由各传输实现自行处理，调用者无需关心底层细节
 4. 连接状态通过 `IsOpen` 属性实时反映
-5. `UsbTransport` 目前为 TODO 占位实现，实际使用前需要根据具体 USB 库适配
-6. `ZigbeeTransport` 目前仅支持 `ZM32` 模块，`XBee` / `CC2530` 模块需自行实现 `IZigbeeModule` 后通过构造函数注入
-7. `ReadAsync` 在无数据时返回 0 而非阻塞，调用方需要自行轮询或使用上层（数据链路层）的接收循环
+5. `ReadAsync` 在无数据时返回 0 而非阻塞，调用方需要自行轮询或使用上层（数据链路层）的接收循环
+
+> **关于 USB**：框架当前不包含 USB 传输实现。若日后需要支持 USB（HID/CDC）设备，应在本库中实现为 L1 字节/报告通道适配器——USB 的包、事务、端点与传输类型由操作系统驱动完成，不属于本框架需补的 OSI 层。

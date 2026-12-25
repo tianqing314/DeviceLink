@@ -131,27 +131,6 @@ public enum CommandKind
 }
 ```
 
-### 响应类
-
-#### `Response`
-
-协议响应类：
-
-```csharp
-public class Response
-{
-    public bool Success { get; set; }  // 是否成功
-    public byte[]? Data { get; set; }  // 响应数据
-    public string? Text { get; set; }  // 响应文本
-    public string? ErrorMessage { get; set; }  // 错误消息
-
-    // 静态工厂方法
-    public static Response Succeed(byte[] data);
-    public static Response Succeed(string text);
-    public static Response Fail(string errorMessage);
-}
-```
-
 ### 异常类
 
 #### `ProtocolException`

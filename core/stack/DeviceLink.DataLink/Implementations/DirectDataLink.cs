@@ -355,11 +355,19 @@ namespace DeviceLink.DataLink
         }
 
         /// <summary>
-        /// 写入一帧。若写入失败且连接已断开，说明字节没有出去，按"未送达"上报；
-        /// 否则可能是部分送达，按"结果未知"上报 —— 这两种情况的处置完全不同。
+        /// 写入一帧。
+        ///
+        /// 分类规则（只有"确定未送达"才允许上层安全重发）：
+        /// · 写入前就已知连接不可用（<see cref="IPhysicalTransport.IsOpen"/> 为 false）→
+        ///   字节确定没有发出，抛 <see cref="RequestNotSentException"/>；
+        /// · 写入调用过程中失败（包括传输层随后把 <see cref="IPhysicalTransport.IsOpen"/> 置为 false）→
+        ///   可能已部分写出，按"结果未知"原样上抛，绝不包装为"未送达"，避免非幂等写命令被重发。
         /// </summary>
         private async Task WriteFrameAsync(byte[] frame, CancellationToken ct)
         {
+            if (!_transport.IsOpen)
+                throw new RequestNotSentException("连接已断开，请求未发送");
+
             try
             {
                 await _transport.WriteAsync(frame, 0, frame.Length, ct).ConfigureAwait(false);
@@ -370,13 +378,8 @@ namespace DeviceLink.DataLink
             }
             catch (Exception ex)
             {
-                if (!_transport.IsOpen)
-                {
-                    throw new RequestNotSentException(
-                        $"写入前连接已断开，请求未发送: {ex.Message}", ex);
-                }
-
-                // 连接仍在：无法确定对端是否收到，不包装为"未送达"
+                // 写入过程中断：结果未知（可能已部分写出），不做"未送达"归类
+                _logger.LogDebug(ex, "[{DataLink}] 写入帧失败，结果未知（不按未送达重发）", Name);
                 throw;
             }
         }

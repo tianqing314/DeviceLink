@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Net.Sockets;
 using System.Threading;
@@ -53,6 +54,9 @@ namespace DeviceLink.Transport
         public async Task ConnectAsync(CancellationToken ct = default)
         {
             if (IsOpen) return;
+
+            // 重建前先释放旧连接，避免句柄泄漏
+            await CloseAsync().ConfigureAwait(false);
 
             try
             {
@@ -150,6 +154,16 @@ namespace DeviceLink.Transport
                 _logger?.LogDebug("从蓝牙设备 {DeviceAddress} 读取了 {Count} 字节", _options.DeviceAddress, read);
                 return read;
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is IOException || ex is SocketException
+                || ex is ObjectDisposedException || ex is InvalidOperationException)
+            {
+                MarkDisconnected("读取失败", ex);
+                throw new ConnectionException($"蓝牙设备 {_options.DeviceAddress} 连接已断开: {ex.Message}", ex);
+            }
             catch (Exception ex)
             {
                 _logger?.LogError(ex, "从蓝牙设备 {DeviceAddress} 读取数据失败", _options.DeviceAddress);
@@ -161,7 +175,7 @@ namespace DeviceLink.Transport
         public async Task WriteAsync(byte[] data, int offset, int count, CancellationToken ct = default)
         {
             if (!IsOpen || _networkStream == null)
-                return;
+                throw new ConnectionException($"蓝牙设备 {_options.DeviceAddress} 连接已断开，无法写入");
 
             try
             {
@@ -169,11 +183,34 @@ namespace DeviceLink.Transport
                 await _networkStream.FlushAsync(ct);
                 _logger?.LogDebug("向蓝牙设备 {DeviceAddress} 写入了 {Count} 字节", _options.DeviceAddress, count);
             }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is IOException || ex is SocketException
+                || ex is ObjectDisposedException || ex is InvalidOperationException)
+            {
+                MarkDisconnected("写入失败", ex);
+                throw new ConnectionException($"蓝牙设备 {_options.DeviceAddress} 连接已断开: {ex.Message}", ex);
+            }
             catch (Exception ex)
             {
                 _logger?.LogError(ex, "向蓝牙设备 {DeviceAddress} 写入数据失败", _options.DeviceAddress);
                 throw new TransportException($"向蓝牙设备写入数据失败: {ex.Message}", ex);
             }
+        }
+
+        /// <summary>标记蓝牙连接断开，使 <see cref="IsOpen"/> 不再报告假连接。</summary>
+        private void MarkDisconnected(string reason, Exception? ex = null)
+        {
+            lock (_lock)
+            {
+                _isConnected = false;
+            }
+            if (ex != null)
+                _logger?.LogWarning(ex, "蓝牙设备 {DeviceAddress} 连接已断开: {Reason}", _options.DeviceAddress, reason);
+            else
+                _logger?.LogWarning("蓝牙设备 {DeviceAddress} 连接已断开: {Reason}", _options.DeviceAddress, reason);
         }
 
         /// <inheritdoc/>
@@ -190,6 +227,11 @@ namespace DeviceLink.Transport
                     _networkStream.ReadByte();
                 }
                 _logger?.LogDebug("已清空蓝牙设备 {DeviceAddress} 接收缓冲区", _options.DeviceAddress);
+            }
+            catch (Exception ex) when (ex is IOException || ex is SocketException
+                || ex is ObjectDisposedException || ex is InvalidOperationException)
+            {
+                MarkDisconnected("清空缓冲区失败", ex);
             }
             catch (Exception ex)
             {

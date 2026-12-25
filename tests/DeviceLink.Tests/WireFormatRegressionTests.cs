@@ -62,19 +62,6 @@ namespace DeviceLink.Tests
         }
 
         [Fact]
-        public void AppendAlwaysPolicy_EmitsDoubleTerminator()
-        {
-            var codec = new ConSTCodec();
-            var strategy = new DelimiterFrameStrategy(
-                new byte[] { 0 }, 1, FrameTerminationPolicy.AppendAlways);
-
-            var frame = strategy.BuildFrame(codec.Encode(Command.Read("PRES")));
-
-            // 兼容逃逸口：仍可按历史行为发送双终止符 "255:R:PRES:\0\0"
-            Assert.Equal(Encoding.ASCII.GetBytes("255:R:PRES:\0\0"), frame);
-        }
-
-        [Fact]
         public void PayloadWithoutTerminator_StillGetsOneAppended()
         {
             var strategy = new DelimiterFrameStrategy("\r\n");
