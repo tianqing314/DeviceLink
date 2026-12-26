@@ -14,7 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\DeviceLink.Transport\DeviceLink.Transport.csproj" />
+    <ProjectReference Include="..\DeviceLink.L1.Transport\DeviceLink.L1.Transport.csproj" />
   </ItemGroup>
 
 </Project>

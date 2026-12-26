@@ -13,9 +13,10 @@
 
 1. **OSI 是方法论，不是运行期组件。** 七层模型用于分析协议真实层级、划分类库职责与命名；
    不存在"协议画像""装配校验""OsiReport"等运行期机制。
-2. **层次表达在命名里。** `DeviceLink.Transport`（L1）、`DeviceLink.DataLink`（L2）、
-   `DeviceLink.Protocol`（L7）、`DeviceLink.Session` / `DeviceLink.Pipeline` /
-   `DeviceLink.DeviceBase`（应用层及以上）——类库名与接口名已隐式表达层次。
+2. **层次表达在命名里。** 项目名带层号前缀：`DeviceLink.L1.Transport`（L1）、
+   `DeviceLink.L2.DataLink`（L2）、`DeviceLink.L5.Session`（L5 会话）、`DeviceLink.L7.Protocol` /
+   `DeviceLink.L7.Pipeline` / `DeviceLink.L7.DeviceBase`（应用层）——目录树中即可辨识层次；
+   命名空间不含层号，代码引用不受影响。
 3. **协议决定层，组件服从层。** 新增传输/帧策略/编解码时，按本文档的映射表与红线放置职责，
    不把上层职责写进下层。
 4. **空缺层不等于缺失。** RS-232 没有会话层是协议事实，不为无会话协议强行补位。
@@ -25,14 +26,16 @@
 
 ## 2. 框架类库 ↔ OSI 层映射
 
-| 框架类库 | OSI 层次 | 说明 |
-|---|---|---|
-| `DeviceLink.Transport` | L1 物理层（TCP/蓝牙实现覆盖 L1-L4，由系统协议栈承担） | 字节传输、连接建立、断链状态、电气参数 |
-| `DeviceLink.DataLink` | L2 数据链路层 | 帧定界、CRC/校验、收发循环；不含重试 |
-| `DeviceLink.Protocol` | L7 应用层 | 命令编码、响应解码、错误码判定、可选响应校验 |
-| `DeviceLink.Session` | 请求通道契约 + 协议会话 | `IRequestChannel`、连接状态契约；`MqttSession` 是协议自身 L5 会话 |
-| `DeviceLink.Pipeline` | 应用层基础设施（不占协议层） | 管道装配、`RequestScheduler` 调度、`ProtocolRegistry` 帧策略登记 |
-| `DeviceLink.DeviceBase` | 应用层（L7 之上/业务） | 设备业务基类、重试、探针/重连恢复、日志注入 |
+类库**项目名**带层号前缀（目录树中一眼可辨层次），**命名空间保持不变**（`DeviceLink.Transport` 等），代码中的 `using` 不受影响：
+
+| 项目名（csproj/目录） | 命名空间 | OSI 层次 | 说明 |
+|---|---|---|---|
+| `DeviceLink.L1.Transport` | `DeviceLink.Transport` | L1 物理层（TCP/蓝牙实现覆盖 L1-L4，由系统协议栈承担） | 字节传输、连接建立、断链状态、电气参数 |
+| `DeviceLink.L2.DataLink` | `DeviceLink.DataLink` | L2 数据链路层 | 帧定界、CRC/校验、收发循环；不含重试 |
+| `DeviceLink.L5.Session` | `DeviceLink.Session` | 请求通道契约 + 协议会话 | `IRequestChannel`、连接状态契约；`MqttSession` 是协议自身 L5 会话 |
+| `DeviceLink.L7.Protocol` | `DeviceLink.Protocol` | L7 应用层 | 命令编码、响应解码、错误码判定、可选响应校验 |
+| `DeviceLink.L7.Pipeline` | `DeviceLink.Pipeline` | 应用层基础设施（不占协议层） | 管道装配、`RequestScheduler` 调度、`ProtocolRegistry` 帧策略登记 |
+| `DeviceLink.L7.DeviceBase` | `DeviceLink.DeviceBase` | 应用层（L7 之上/业务） | 设备业务基类、重试、探针/重连恢复、日志注入 |
 
 ## 3. 每层职责与红线
 

@@ -19,10 +19,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\stack\DeviceLink.Transport\DeviceLink.Transport.csproj" />
-    <ProjectReference Include="..\..\stack\DeviceLink.DataLink\DeviceLink.DataLink.csproj" />
-    <ProjectReference Include="..\..\stack\DeviceLink.Session\DeviceLink.Session.csproj" />
-    <ProjectReference Include="..\..\stack\DeviceLink.Protocol\DeviceLink.Protocol.csproj" />
+    <ProjectReference Include="..\..\stack\DeviceLink.L1.Transport\DeviceLink.L1.Transport.csproj" />
+    <ProjectReference Include="..\..\stack\DeviceLink.L2.DataLink\DeviceLink.L2.DataLink.csproj" />
+    <ProjectReference Include="..\..\stack\DeviceLink.L5.Session\DeviceLink.L5.Session.csproj" />
+    <ProjectReference Include="..\..\stack\DeviceLink.L7.Protocol\DeviceLink.L7.Protocol.csproj" />
   </ItemGroup>
 
 </Project>

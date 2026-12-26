@@ -643,9 +643,9 @@ respond = <span class="kw">true</span>;            <span class="c">// 自动重�
     <table>
       <thead><tr><th>文件</th><th>改动要点</th></tr></thead>
       <tbody>
-        <tr><td><code>core/stack/DeviceLink.Transport/Implementations/SerialPortTransport.cs</code></td><td>断链标记、真实 <code>IsOpen</code>、IO 异常转 <code>ConnectionException</code>、重建前释放旧实例、未连接写失败</td></tr>
-        <tr><td><code>core/stack/DeviceLink.Transport/Implementations/TcpTransport.cs</code></td><td>EOF 检测、IO 异常转 <code>ConnectionException</code>、重建前清理旧 socket/stream、连接失败清理</td></tr>
-        <tr><td><code>core/stack/DeviceLink.Transport/Implementations/BluetoothTransport.cs</code></td><td>读/写异常标记断开并抛 <code>ConnectionException</code>、重建前清理、未连接写抛异常</td></tr>
+        <tr><td><code>core/stack/DeviceLink.L1.Transport/Implementations/SerialPortTransport.cs</code></td><td>断链标记、真实 <code>IsOpen</code>、IO 异常转 <code>ConnectionException</code>、重建前释放旧实例、未连接写失败</td></tr>
+        <tr><td><code>core/stack/DeviceLink.L1.Transport/Implementations/TcpTransport.cs</code></td><td>EOF 检测、IO 异常转 <code>ConnectionException</code>、重建前清理旧 socket/stream、连接失败清理</td></tr>
+        <tr><td><code>core/stack/DeviceLink.L1.Transport/Implementations/BluetoothTransport.cs</code></td><td>读/写异常标记断开并抛 <code>ConnectionException</code>、重建前清理、未连接写抛异常</td></tr>
         <tr><td><code>core/stack/DeviceLink.Session/Contracts/ConnectionState.cs</code>、<code>IConnectionStateSource.cs</code>（新增，契约下沉）</td><td><code>ConnectionState</code> / <code>ConnectionStateChangedEventArgs</code> / <code>IConnectionStateSource</code> 归属 <code>DeviceLink.Requests</code>；<code>RequestScheduler</code> 与 <code>MqttSession</code> 共同实现</td></tr>
         <tr><td><code>core/stack/DeviceLink.Session/Implementations/MqttSession.cs</code></td><td>实现 <code>IConnectionStateSource</code>：Connecting→Connected、异常断链 Faulted、Close Disconnected；重开前清理旧客户端；<code>DeviceBase</code> 对 MQTT 同样可观测状态与 <code>OnReconnectedAsync</code></td></tr>
         <tr><td><code>core/pipeline/DeviceLink.Pipeline/RequestSchedulerOptions.cs</code></td><td>退避倍率/上限、校验超时、心跳配置、<code>GetReconnectDelayMs</code></td></tr>

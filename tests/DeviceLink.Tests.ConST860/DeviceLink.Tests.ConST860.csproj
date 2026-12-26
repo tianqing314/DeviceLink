@@ -16,11 +16,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\core\stack\DeviceLink.Transport\DeviceLink.Transport.csproj" />
-    <ProjectReference Include="..\..\core\stack\DeviceLink.DataLink\DeviceLink.DataLink.csproj" />
-    <ProjectReference Include="..\..\core\stack\DeviceLink.Session\DeviceLink.Session.csproj" />
-    <ProjectReference Include="..\..\core\stack\DeviceLink.Protocol\DeviceLink.Protocol.csproj" />
-    <ProjectReference Include="..\..\core\pipeline\DeviceLink.Pipeline\DeviceLink.Pipeline.csproj" />
+    <ProjectReference Include="..\..\core\stack\DeviceLink.L1.Transport\DeviceLink.L1.Transport.csproj" />
+    <ProjectReference Include="..\..\core\stack\DeviceLink.L2.DataLink\DeviceLink.L2.DataLink.csproj" />
+    <ProjectReference Include="..\..\core\stack\DeviceLink.L5.Session\DeviceLink.L5.Session.csproj" />
+    <ProjectReference Include="..\..\core\stack\DeviceLink.L7.Protocol\DeviceLink.L7.Protocol.csproj" />
+    <ProjectReference Include="..\..\core\pipeline\DeviceLink.L7.Pipeline\DeviceLink.L7.Pipeline.csproj" />
     <ProjectReference Include="..\..\devices\DeviceLink.Device.ConST860\DeviceLink.Device.ConST860.csproj" />
   </ItemGroup>
 

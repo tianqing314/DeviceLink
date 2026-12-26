@@ -14,8 +14,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../core/stack/DeviceLink.Session/DeviceLink.Session.csproj" />
-    <ProjectReference Include="../../core/app/DeviceLink.DeviceBase/DeviceLink.DeviceBase.csproj" />
+    <ProjectReference Include="../../core/stack/DeviceLink.L5.Session/DeviceLink.L5.Session.csproj" />
+    <ProjectReference Include="../../core/app/DeviceLink.L7.DeviceBase/DeviceLink.L7.DeviceBase.csproj" />
   </ItemGroup>
 
 </Project>

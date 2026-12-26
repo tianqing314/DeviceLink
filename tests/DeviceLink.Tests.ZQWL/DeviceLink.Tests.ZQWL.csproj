@@ -16,9 +16,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\core\stack\DeviceLink.Protocol\DeviceLink.Protocol.csproj" />
-    <ProjectReference Include="..\..\core\stack\DeviceLink.DataLink\DeviceLink.DataLink.csproj" />
-    <ProjectReference Include="..\..\core\app\DeviceLink.DeviceBase\DeviceLink.DeviceBase.csproj" />
+    <ProjectReference Include="..\..\core\stack\DeviceLink.L7.Protocol\DeviceLink.L7.Protocol.csproj" />
+    <ProjectReference Include="..\..\core\stack\DeviceLink.L2.DataLink\DeviceLink.L2.DataLink.csproj" />
+    <ProjectReference Include="..\..\core\app\DeviceLink.L7.DeviceBase\DeviceLink.L7.DeviceBase.csproj" />
     <ProjectReference Include="..\..\devices\DeviceLink.Device.ZQWL\DeviceLink.Device.ZQWL.csproj" />
   </ItemGroup>
 

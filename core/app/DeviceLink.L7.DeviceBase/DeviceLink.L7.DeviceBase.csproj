@@ -15,10 +15,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../stack/DeviceLink.Protocol/DeviceLink.Protocol.csproj" />
-    <ProjectReference Include="../../pipeline/DeviceLink.Pipeline/DeviceLink.Pipeline.csproj" />
+    <ProjectReference Include="../../stack/DeviceLink.L7.Protocol/DeviceLink.L7.Protocol.csproj" />
+    <ProjectReference Include="../../pipeline/DeviceLink.L7.Pipeline/DeviceLink.L7.Pipeline.csproj" />
     <!-- 默认通信日志适配器沿用 Transport 中的静态 HTML 日志实现（兼容既有落盘行为） -->
-    <ProjectReference Include="../../stack/DeviceLink.Transport/DeviceLink.Transport.csproj" />
+    <ProjectReference Include="../../stack/DeviceLink.L1.Transport/DeviceLink.L1.Transport.csproj" />
   </ItemGroup>
 
 </Project>

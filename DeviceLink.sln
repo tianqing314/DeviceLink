@@ -1,4 +1,3 @@
-
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.0.31903.59
@@ -18,22 +17,19 @@ EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Docs", "Docs", "{D4E5F6A7-B8C9-0123-DEFA-234567890123}"
 	ProjectSection(SolutionItems) = preProject
 		docs\ZM32_ZigBeeum.pdf = docs\ZM32_ZigBeeum.pdf
-		docs\协议分类.md = docs\协议分类.md
-		docs\架构概述.md = docs\架构概述.md
-		docs\通用通讯库指令封装提示词.md = docs\通用通讯库指令封装提示词.md
 	EndProjectSection
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceLink.Transport", "core\stack\DeviceLink.Transport\DeviceLink.Transport.csproj", "{53910D53-9A2A-487E-A812-2B2CFC10A586}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceLink.L1.Transport", "core\stack\DeviceLink.L1.Transport\DeviceLink.L1.Transport.csproj", "{53910D53-9A2A-487E-A812-2B2CFC10A586}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceLink.DataLink", "core\stack\DeviceLink.DataLink\DeviceLink.DataLink.csproj", "{226E5DF0-1A11-4781-BADD-E660F88EBB16}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceLink.L2.DataLink", "core\stack\DeviceLink.L2.DataLink\DeviceLink.L2.DataLink.csproj", "{226E5DF0-1A11-4781-BADD-E660F88EBB16}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceLink.Session", "core\stack\DeviceLink.Session\DeviceLink.Session.csproj", "{AA63C0DB-C427-4F2C-91D1-1DA632F1EFDB}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceLink.L5.Session", "core\stack\DeviceLink.L5.Session\DeviceLink.L5.Session.csproj", "{AA63C0DB-C427-4F2C-91D1-1DA632F1EFDB}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceLink.Protocol", "core\stack\DeviceLink.Protocol\DeviceLink.Protocol.csproj", "{9444162D-2C36-406F-A3E8-4749054A420A}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceLink.L7.Protocol", "core\stack\DeviceLink.L7.Protocol\DeviceLink.L7.Protocol.csproj", "{9444162D-2C36-406F-A3E8-4749054A420A}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceLink.Pipeline", "core\pipeline\DeviceLink.Pipeline\DeviceLink.Pipeline.csproj", "{7D3B75BA-A188-4601-B08B-4BBAD4C38EB4}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceLink.L7.Pipeline", "core\pipeline\DeviceLink.L7.Pipeline\DeviceLink.L7.Pipeline.csproj", "{7D3B75BA-A188-4601-B08B-4BBAD4C38EB4}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceLink.DeviceBase", "core\app\DeviceLink.DeviceBase\DeviceLink.DeviceBase.csproj", "{B1A2C3D4-E5F6-7890-ABCD-EF1234567891}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceLink.L7.DeviceBase", "core\app\DeviceLink.L7.DeviceBase\DeviceLink.L7.DeviceBase.csproj", "{B1A2C3D4-E5F6-7890-ABCD-EF1234567891}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceLink.Device.DPSEX", "devices\DeviceLink.Device.DPSEX\DeviceLink.Device.DPSEX.csproj", "{E51C9C99-4D1D-4175-9D2E-17C22BD4C55C}"
 EndProject
@@ -332,9 +328,9 @@ Global
 		HideSolutionNode = FALSE
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
-		{3D4E5F60-7182-93A4-B5C6-D7E8F9012345} = {A1B2C3D4-E5F6-7890-ABCD-EF1234567890}
 		{0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9} = {A1B2C3D4-E5F6-7890-ABCD-EF1234567890}
 		{1B2C3D4E-5F60-7182-93A4-B5C6D7E8F901} = {A1B2C3D4-E5F6-7890-ABCD-EF1234567890}
+		{3D4E5F60-7182-93A4-B5C6-D7E8F9012345} = {A1B2C3D4-E5F6-7890-ABCD-EF1234567890}
 		{53910D53-9A2A-487E-A812-2B2CFC10A586} = {0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9}
 		{226E5DF0-1A11-4781-BADD-E660F88EBB16} = {0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9}
 		{AA63C0DB-C427-4F2C-91D1-1DA632F1EFDB} = {0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9}
